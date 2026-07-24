@@ -36,6 +36,10 @@ impl SourceRegistry {
             AppError::new(AppErrorKind::NotFound, "来源标识已过期，请刷新已安装列表。")
         })
     }
+
+    pub fn remove(&self, source_id: &str) -> Option<RegisteredSource> {
+        self.sources.write().remove(source_id)
+    }
 }
 
 #[cfg(test)]
@@ -49,6 +53,30 @@ mod tests {
             path: PathBuf::from(format!("/{id}")),
             revision: SourceRevision(format!("revision-{id}")),
         }
+    }
+
+    #[test]
+    fn removing_one_source_preserves_other_platform_sources() {
+        let registry = SourceRegistry::default();
+        registry.replace_platforms(
+            &AgentPlatform::ALL,
+            vec![
+                source("claude", AgentPlatform::Claude),
+                source("codex", AgentPlatform::Codex),
+            ],
+        );
+
+        let removed = registry.remove("codex").expect("Codex source is removed");
+
+        assert_eq!(removed.platform, AgentPlatform::Codex);
+        assert!(registry.get("codex").is_err());
+        assert_eq!(
+            registry
+                .get("claude")
+                .expect("Claude source remains registered")
+                .platform,
+            AgentPlatform::Claude
+        );
     }
 
     #[test]

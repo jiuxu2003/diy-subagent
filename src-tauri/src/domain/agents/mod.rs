@@ -1,9 +1,11 @@
+mod delete_plan;
 mod directory;
 mod inventory;
 mod model;
 mod validation;
 mod write_plan;
 
+pub use delete_plan::{DeleteAgentPreview, DeleteAgentResult, DeleteAgentWarning, DeletePlanToken};
 pub use directory::{DirectoryAvailability, DirectorySource, PlatformDirectory};
 pub use inventory::{
     DiscoveredAgent, InventoryGroup, OwnershipStatus, ParseStatus, SourceId, SourceRevision,

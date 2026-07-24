@@ -1,5 +1,6 @@
 pub mod codex_config;
 pub mod database;
+pub mod delete_plan_store;
 pub mod filesystem;
 pub mod inventory_watcher;
 pub mod macos;

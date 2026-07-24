@@ -15,6 +15,7 @@ use crate::{
     domain::{
         agents::{
             validate_agent_draft, AgentDraft, AgentPlatform, BatchCommitResult, ConflictAction,
+            DeleteAgentPreview, DeleteAgentResult, DeleteAgentWarning, DeletePlanToken,
             DiscoveredAgent, DraftProvenance, InventoryGroup, NativeFormat, OwnershipStatus,
             ParseStatus, PlatformDirectory, PreviewBatch, PreviewTarget, SourceId, SourceRevision,
             TargetSelection, WritePlanToken,
@@ -24,9 +25,10 @@ use crate::{
     error::{AppError, AppErrorKind, RecoveryAction},
     infrastructure::{
         database::{Database, ImportedSourceRecord},
+        delete_plan_store::{DeletePlanStore, StoredDeletePlan},
         filesystem::{
-            content_revision, ensure_safe_root, hash_bytes, hash_path, safe_path_label,
-            write_atomic,
+            content_revision, ensure_safe_root, hash_bytes, hash_path,
+            resolve_existing_regular_file, safe_path_label, write_atomic,
         },
         paths::PlatformPathResolver,
         source_registry::{RegisteredSource, SourceRegistry},
@@ -69,6 +71,7 @@ pub struct AgentApplicationService {
     database: Arc<Database>,
     sources: Arc<SourceRegistry>,
     write_plans: Arc<WritePlanStore>,
+    delete_plans: Arc<DeletePlanStore>,
     transaction: Arc<BatchTransactionCoordinator>,
     managed_sources_root: PathBuf,
     clock: Arc<dyn Clock>,
@@ -80,6 +83,7 @@ pub struct AgentServiceDependencies {
     pub database: Arc<Database>,
     pub sources: Arc<SourceRegistry>,
     pub write_plans: Arc<WritePlanStore>,
+    pub delete_plans: Arc<DeletePlanStore>,
     pub transaction: Arc<BatchTransactionCoordinator>,
     pub managed_sources_root: PathBuf,
     pub clock: Arc<dyn Clock>,
@@ -93,6 +97,7 @@ impl AgentApplicationService {
             database,
             sources,
             write_plans,
+            delete_plans,
             transaction,
             managed_sources_root,
             clock,
@@ -103,6 +108,7 @@ impl AgentApplicationService {
             database,
             sources,
             write_plans,
+            delete_plans,
             transaction,
             managed_sources_root,
             clock,
@@ -352,6 +358,111 @@ impl AgentApplicationService {
             adapter_contract_version: adapter.contract_version().to_owned(),
             preserved_fields: parsed.preserved_fields,
         })
+    }
+
+    pub fn preview_agent_delete(
+        &self,
+        source_id: &str,
+        expected_revision: &SourceRevision,
+    ) -> Result<DeleteAgentPreview, AppError> {
+        let source = self.sources.get(source_id).map_err(|error| {
+            AppError::new(
+                AppErrorKind::NotFound,
+                "待删除来源已不在当前列表中，请刷新。",
+            )
+            .with_recovery(RecoveryAction::Refresh)
+            .with_source(error)
+        })?;
+        let root = self.paths.root_path(source.platform)?;
+        let resolved = resolve_existing_regular_file(&root, &source.path)
+            .map_err(map_delete_preview_path_error)?;
+        let bytes = std::fs::read(&resolved).map_err(map_delete_preview_read_error)?;
+        let current_revision = content_revision(&bytes);
+        if expected_revision != &source.revision || current_revision != source.revision {
+            return Err(AppError::new(
+                AppErrorKind::SourceChanged,
+                "原生 Agent 文件已变化，请刷新列表后重新删除。",
+            )
+            .with_recovery(RecoveryAction::Refresh));
+        }
+        let plan = StoredDeletePlan {
+            source_id: source.id.clone(),
+            platform: source.platform,
+            root,
+            target: source.path.clone(),
+            expected_revision: current_revision.clone(),
+            expires_at_ms: 0,
+        };
+        let (token, expires_at_ms) = self.delete_plans.create(plan);
+        tracing::info!(
+            operation = "preview_agent_delete",
+            platform = %source.platform,
+            source_id = %source.id.0,
+            path_label = %safe_path_label(&source.path, self.paths.home_dir()),
+            outcome = "ready",
+            "native agent delete preview created"
+        );
+        Ok(DeleteAgentPreview {
+            token,
+            expires_at_ms,
+            source_id: source.id,
+            platform: source.platform,
+            target_path_label: safe_path_label(&source.path, self.paths.home_dir()),
+            current_revision,
+            will_create_backup: true,
+        })
+    }
+
+    pub fn commit_agent_delete(
+        &self,
+        token: &DeletePlanToken,
+    ) -> Result<DeleteAgentResult, AppError> {
+        let plan = self.delete_plans.take(token)?;
+        let registered = self.sources.get(&plan.source_id.0).map_err(|error| {
+            AppError::new(
+                AppErrorKind::SourceChanged,
+                "待删除来源已刷新，请重新检查。",
+            )
+            .with_recovery(RecoveryAction::Refresh)
+            .with_source(error)
+        })?;
+        if registered.platform != plan.platform
+            || registered.path != plan.target
+            || registered.revision != plan.expected_revision
+        {
+            return Err(AppError::new(
+                AppErrorKind::SourceChanged,
+                "待删除来源已刷新，请重新检查。",
+            )
+            .with_recovery(RecoveryAction::Refresh));
+        }
+        let target_path_hash = hash_path(&plan.target)?;
+        let mut result = self.transaction.commit_delete(plan)?;
+        self.sources.remove(&result.source_id.0);
+        if let Err(error) = self
+            .database
+            .delete_imported_source_by_path_hash(&target_path_hash)
+        {
+            if !result
+                .warnings
+                .contains(&DeleteAgentWarning::DerivedMetadataCleanupFailed)
+            {
+                result
+                    .warnings
+                    .push(DeleteAgentWarning::DerivedMetadataCleanupFailed);
+            }
+            tracing::warn!(
+                operation_id = %result.operation_id,
+                platform = %result.platform,
+                source_id = %result.source_id.0,
+                path_label = %result.target_path_label,
+                error_code = error.code(),
+                "derived source metadata cleanup failed after verified delete"
+            );
+        }
+        result.warnings.sort_by_key(|warning| warning.sort_key());
+        result.warnings.dedup();
+        Ok(result)
     }
 
     pub fn preview_agent_install(
@@ -615,6 +726,44 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
     }
 }
 
+fn map_delete_preview_path_error(mut error: AppError) -> AppError {
+    match error.kind {
+        AppErrorKind::PathMissing => {
+            error.kind = AppErrorKind::SourceChanged;
+            error.message = "原生 Agent 文件已移动或删除，请刷新列表。".to_owned();
+            error.recovery = Some(RecoveryAction::Refresh);
+        }
+        AppErrorKind::PermissionDenied => {
+            error.recovery = Some(RecoveryAction::Retry);
+        }
+        AppErrorKind::UnsafePath => {
+            error.recovery = Some(RecoveryAction::Refresh);
+        }
+        _ => {}
+    }
+    error
+}
+
+fn map_delete_preview_read_error(error: std::io::Error) -> AppError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => AppError::new(
+            AppErrorKind::SourceChanged,
+            "原生 Agent 文件已移动或删除，请刷新列表。",
+        )
+        .with_recovery(RecoveryAction::Refresh)
+        .with_source(error),
+        std::io::ErrorKind::PermissionDenied => AppError::new(
+            AppErrorKind::PermissionDenied,
+            "没有权限读取待删除的原生 Agent 文件。",
+        )
+        .with_recovery(RecoveryAction::Retry)
+        .with_source(error),
+        _ => AppError::new(AppErrorKind::Internal, "读取待删除文件失败。")
+            .with_recovery(RecoveryAction::Retry)
+            .with_source(error),
+    }
+}
+
 fn map_read_error(error: std::io::Error, message: &str) -> AppError {
     if error.kind() == std::io::ErrorKind::PermissionDenied {
         AppError::new(AppErrorKind::PermissionDenied, message).with_source(error)
@@ -638,8 +787,11 @@ mod tests {
             ports::Clock,
         },
         infrastructure::{
-            database::Database, source_registry::SourceRegistry,
-            transaction::BatchTransactionCoordinator, write_plan_store::WritePlanStore,
+            database::Database,
+            delete_plan_store::DeletePlanStore,
+            source_registry::{RegisteredSource, SourceRegistry},
+            transaction::BatchTransactionCoordinator,
+            write_plan_store::WritePlanStore,
         },
     };
 
@@ -669,6 +821,7 @@ mod tests {
             ));
             let sources = Arc::new(SourceRegistry::default());
             let write_plans = Arc::new(WritePlanStore::new(clock.clone()));
+            let delete_plans = Arc::new(DeletePlanStore::new(clock.clone()));
             let adapters = AdapterRegistry::default();
             let transaction = Arc::new(BatchTransactionCoordinator::new(
                 paths.clone(),
@@ -683,6 +836,7 @@ mod tests {
                 database,
                 sources,
                 write_plans,
+                delete_plans,
                 transaction,
                 managed_sources_root: temporary.path().join("managed-sources"),
                 clock,
@@ -740,6 +894,362 @@ mod tests {
             .find(|source| source.platform == platform)
             .cloned()
             .expect("platform source is discovered")
+    }
+
+    #[test]
+    fn delete_preview_and_commit_remove_only_the_selected_platform_source() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let draft = sample_draft();
+        let claude_path = harness.write_native_agent(&draft, AgentPlatform::Claude);
+        let codex_path = harness.write_native_agent(&draft, AgentPlatform::Codex);
+        let claude_bytes = std::fs::read(&claude_path).expect("Claude source reads");
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scan succeeds");
+        let source = discovered_source(&scan, AgentPlatform::Codex);
+
+        let preview = harness
+            .service
+            .preview_agent_delete(&source.source_id.0, &source.revision)
+            .expect("delete preview succeeds");
+
+        assert_eq!(preview.source_id, source.source_id);
+        assert_eq!(preview.platform, AgentPlatform::Codex);
+        assert!(preview.will_create_backup);
+        assert_eq!(preview.current_revision, source.revision);
+
+        let result = harness
+            .service
+            .commit_agent_delete(&preview.token)
+            .expect("delete commit succeeds");
+
+        assert_eq!(result.platform, AgentPlatform::Codex);
+        assert!(result.warnings.is_empty());
+        assert!(!codex_path.exists());
+        assert_eq!(
+            std::fs::read(&claude_path).expect("Claude source remains readable"),
+            claude_bytes
+        );
+        assert!(harness.service.sources.get(&source.source_id.0).is_err());
+        let recovery_path = harness
+            .service
+            .recovery_path(&result.recovery_id)
+            .expect("delete backup directory resolves");
+        assert!(recovery_path.join("manifest.json").is_file());
+        assert!(std::fs::read_dir(&recovery_path)
+            .expect("backup directory reads")
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name() != "manifest.json"));
+        assert!(harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory refresh succeeds")
+            .groups
+            .iter()
+            .flat_map(|group| &group.sources)
+            .all(|candidate| candidate.platform != AgentPlatform::Codex));
+    }
+
+    #[test]
+    fn verified_delete_survives_derived_metadata_cleanup_failure() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let path = harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scan succeeds");
+        let source = discovered_source(&scan, AgentPlatform::Codex);
+        harness
+            .service
+            .import_agent_for_editing(&source.source_id.0, &source.revision)
+            .expect("source import metadata records");
+        let path_hash = hash_path(&path).expect("target path hashes");
+        let preview = harness
+            .service
+            .preview_agent_delete(&source.source_id.0, &source.revision)
+            .expect("delete preview succeeds");
+        harness
+            .service
+            .database
+            .make_imported_source_cleanup_fail()
+            .expect("derived cleanup fault installs");
+
+        let result = harness
+            .service
+            .commit_agent_delete(&preview.token)
+            .expect("derived cleanup failure does not reverse verified delete");
+
+        assert_eq!(
+            result.warnings,
+            vec![DeleteAgentWarning::DerivedMetadataCleanupFailed]
+        );
+        assert!(!path.exists());
+        assert!(harness.service.sources.get(&source.source_id.0).is_err());
+        assert!(harness
+            .service
+            .database
+            .imported_path_hashes()
+            .expect("derived metadata remains readable")
+            .contains(&path_hash));
+    }
+
+    #[test]
+    fn delete_preview_accepts_a_registered_parse_invalid_source() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let root = harness
+            .service
+            .paths
+            .root_path(AgentPlatform::Codex)
+            .expect("Codex root resolves");
+        std::fs::create_dir_all(&root).expect("Codex root creates");
+        std::fs::write(root.join("broken.toml"), b"not = [valid")
+            .expect("invalid native source writes");
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scan succeeds");
+        let source = discovered_source(&scan, AgentPlatform::Codex);
+        assert_eq!(source.parse_status, ParseStatus::Invalid);
+
+        let preview = harness
+            .service
+            .preview_agent_delete(&source.source_id.0, &source.revision)
+            .expect("parse-invalid registered source can be previewed for deletion");
+
+        assert_eq!(preview.source_id, source.source_id);
+    }
+
+    #[test]
+    fn delete_preview_rejects_request_registry_and_current_revision_conflicts() {
+        let request_temporary = tempdir().expect("temporary directory creates");
+        let request_harness = TestHarness::new(&request_temporary);
+        request_harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let request_scan = request_harness
+            .service
+            .scan_installed_agents(None)
+            .expect("request inventory scans");
+        let request_source = discovered_source(&request_scan, AgentPlatform::Codex);
+        let request_error = request_harness
+            .service
+            .preview_agent_delete(
+                &request_source.source_id.0,
+                &SourceRevision("stale-request".to_owned()),
+            )
+            .expect_err("stale request revision is rejected");
+        assert_eq!(request_error.kind, AppErrorKind::SourceChanged);
+
+        let registry_temporary = tempdir().expect("temporary directory creates");
+        let registry_harness = TestHarness::new(&registry_temporary);
+        registry_harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let registry_scan = registry_harness
+            .service
+            .scan_installed_agents(None)
+            .expect("registry inventory scans");
+        let registry_source = discovered_source(&registry_scan, AgentPlatform::Codex);
+        let registered = registry_harness
+            .service
+            .sources
+            .get(&registry_source.source_id.0)
+            .expect("registered source resolves");
+        registry_harness.service.sources.replace_platforms(
+            &[AgentPlatform::Codex],
+            vec![RegisteredSource {
+                revision: SourceRevision("stale-registry".to_owned()),
+                ..registered
+            }],
+        );
+        let registry_error = registry_harness
+            .service
+            .preview_agent_delete(&registry_source.source_id.0, &registry_source.revision)
+            .expect_err("registry revision mismatch is rejected");
+        assert_eq!(registry_error.kind, AppErrorKind::SourceChanged);
+
+        let current_temporary = tempdir().expect("temporary directory creates");
+        let current_harness = TestHarness::new(&current_temporary);
+        let current_path =
+            current_harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let current_scan = current_harness
+            .service
+            .scan_installed_agents(None)
+            .expect("current inventory scans");
+        let current_source = discovered_source(&current_scan, AgentPlatform::Codex);
+        std::fs::write(&current_path, b"externally changed").expect("source changes externally");
+        let current_error = current_harness
+            .service
+            .preview_agent_delete(&current_source.source_id.0, &current_source.revision)
+            .expect_err("current revision mismatch is rejected");
+        assert_eq!(current_error.kind, AppErrorKind::SourceChanged);
+    }
+
+    #[test]
+    fn delete_commit_consumes_the_token_before_root_or_file_conflict_checks() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let path = harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scans");
+        let source = discovered_source(&scan, AgentPlatform::Codex);
+        let preview = harness
+            .service
+            .preview_agent_delete(&source.source_id.0, &source.revision)
+            .expect("delete preview succeeds");
+        let override_root = temporary.path().join("override-codex");
+        std::fs::create_dir_all(&override_root).expect("override root creates");
+        harness
+            .service
+            .database
+            .set_directory_override(AgentPlatform::Codex, &override_root, 2_000)
+            .expect("root override changes");
+
+        let error = harness
+            .service
+            .commit_agent_delete(&preview.token)
+            .expect_err("root change blocks delete");
+        let repeated = harness
+            .service
+            .commit_agent_delete(&preview.token)
+            .expect_err("failed commit consumed the token");
+
+        assert_eq!(error.kind, AppErrorKind::PreviewInvalid);
+        assert_eq!(repeated.kind, AppErrorKind::PreviewInvalid);
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn delete_commit_rejects_a_revision_changed_after_preview() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let path = harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scans");
+        let source = discovered_source(&scan, AgentPlatform::Codex);
+        let preview = harness
+            .service
+            .preview_agent_delete(&source.source_id.0, &source.revision)
+            .expect("delete preview succeeds");
+        let changed_bytes = b"externally changed after preview";
+        std::fs::write(&path, changed_bytes).expect("source changes externally");
+
+        let error = harness
+            .service
+            .commit_agent_delete(&preview.token)
+            .expect_err("changed target blocks delete");
+        let repeated = harness
+            .service
+            .commit_agent_delete(&preview.token)
+            .expect_err("failed commit consumed the token");
+
+        assert_eq!(error.kind, AppErrorKind::SourceChanged);
+        assert_eq!(error.recovery, Some(RecoveryAction::Refresh));
+        assert_eq!(repeated.kind, AppErrorKind::PreviewInvalid);
+        assert_eq!(
+            std::fs::read(&path).expect("changed target remains readable"),
+            changed_bytes
+        );
+        assert!(harness.service.sources.get(&source.source_id.0).is_ok());
+    }
+
+    #[test]
+    fn delete_commit_rejects_a_missing_or_symlink_replaced_target() {
+        let missing_temporary = tempdir().expect("temporary directory creates");
+        let missing_harness = TestHarness::new(&missing_temporary);
+        let missing_path =
+            missing_harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let missing_scan = missing_harness
+            .service
+            .scan_installed_agents(None)
+            .expect("missing inventory scans");
+        let missing_source = discovered_source(&missing_scan, AgentPlatform::Codex);
+        let missing_preview = missing_harness
+            .service
+            .preview_agent_delete(&missing_source.source_id.0, &missing_source.revision)
+            .expect("missing delete preview succeeds");
+        std::fs::remove_file(&missing_path).expect("target moves externally");
+
+        let missing_error = missing_harness
+            .service
+            .commit_agent_delete(&missing_preview.token)
+            .expect_err("missing target blocks delete");
+        assert_eq!(missing_error.kind, AppErrorKind::SourceChanged);
+
+        let symlink_temporary = tempdir().expect("temporary directory creates");
+        let symlink_harness = TestHarness::new(&symlink_temporary);
+        let symlink_path =
+            symlink_harness.write_native_agent(&sample_draft(), AgentPlatform::Codex);
+        let symlink_scan = symlink_harness
+            .service
+            .scan_installed_agents(None)
+            .expect("symlink inventory scans");
+        let symlink_source = discovered_source(&symlink_scan, AgentPlatform::Codex);
+        let symlink_preview = symlink_harness
+            .service
+            .preview_agent_delete(&symlink_source.source_id.0, &symlink_source.revision)
+            .expect("symlink delete preview succeeds");
+        let outside = symlink_temporary.path().join("outside.toml");
+        std::fs::copy(&symlink_path, &outside).expect("outside source copies");
+        std::fs::remove_file(&symlink_path).expect("original target removes");
+        std::os::unix::fs::symlink(&outside, &symlink_path).expect("target symlink replaces");
+
+        let symlink_error = symlink_harness
+            .service
+            .commit_agent_delete(&symlink_preview.token)
+            .expect_err("symlink target blocks delete");
+        assert_eq!(symlink_error.kind, AppErrorKind::UnsafePath);
+        assert!(outside.is_file());
+    }
+
+    #[test]
+    fn delete_commit_rejects_an_ancestor_symlink_replaced_after_preview() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let adapter = harness.service.adapters.get(AgentPlatform::Codex);
+        let rendered = adapter
+            .render(&sample_draft(), None)
+            .expect("native agent renders");
+        let root = harness
+            .service
+            .paths
+            .root_path(AgentPlatform::Codex)
+            .expect("Codex root resolves");
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("nested root creates");
+        let target = nested.join(rendered.file_name);
+        std::fs::write(&target, &rendered.bytes).expect("nested target writes");
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scans");
+        let source = discovered_source(&scan, AgentPlatform::Codex);
+        let preview = harness
+            .service
+            .preview_agent_delete(&source.source_id.0, &source.revision)
+            .expect("delete preview succeeds");
+        let outside = temporary.path().join("outside-nested");
+        std::fs::rename(&nested, &outside).expect("nested directory moves outside root");
+        std::os::unix::fs::symlink(&outside, &nested)
+            .expect("ancestor symlink replaces nested directory");
+
+        let error = harness
+            .service
+            .commit_agent_delete(&preview.token)
+            .expect_err("ancestor symlink blocks delete");
+
+        assert_eq!(error.kind, AppErrorKind::UnsafePath);
+        assert_eq!(error.recovery, Some(RecoveryAction::Refresh));
+        assert_eq!(
+            std::fs::read(outside.join(target.file_name().expect("target has name")))
+                .expect("outside target remains readable"),
+            rendered.bytes
+        );
+        assert!(harness.service.sources.get(&source.source_id.0).is_ok());
     }
 
     #[test]

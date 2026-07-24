@@ -16,10 +16,11 @@ use crate::{
     domain::ports::{Clock, SystemClock},
     error::{AppError, AppErrorKind},
     infrastructure::{
-        database::Database, inventory_watcher::InventoryWatcher,
-        model_fetcher::HttpModelListFetcher, paths::PlatformPathResolver,
-        source_registry::SourceRegistry, templates::TemplateRepository,
-        transaction::BatchTransactionCoordinator, write_plan_store::WritePlanStore,
+        database::Database, delete_plan_store::DeletePlanStore,
+        inventory_watcher::InventoryWatcher, model_fetcher::HttpModelListFetcher,
+        paths::PlatformPathResolver, source_registry::SourceRegistry,
+        templates::TemplateRepository, transaction::BatchTransactionCoordinator,
+        write_plan_store::WritePlanStore,
     },
     services::{
         AgentApplicationService, AgentServiceDependencies, ModelCatalogService, SettingsService,
@@ -71,6 +72,7 @@ impl AppState {
             clock.clone(),
         ));
         let write_plans = Arc::new(WritePlanStore::new(clock.clone()));
+        let delete_plans = Arc::new(DeletePlanStore::new(clock.clone()));
         let sources = Arc::new(SourceRegistry::default());
         let templates = Arc::new(TemplateRepository::load(
             app_data_dir.join("templates"),
@@ -90,6 +92,7 @@ impl AppState {
             database: database.clone(),
             sources,
             write_plans: write_plans.clone(),
+            delete_plans,
             transaction,
             managed_sources_root: app_data_dir.join("managed-sources"),
             clock: clock.clone(),
@@ -142,6 +145,8 @@ pub fn run() {
             commands::scan_installed_agents,
             commands::get_agent_native_content,
             commands::import_agent_for_editing,
+            commands::preview_agent_delete,
+            commands::commit_agent_delete,
             commands::preview_agent_install,
             commands::commit_agent_install,
             commands::list_codex_models,

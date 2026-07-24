@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
+import deleteAgentContractFixture from "../../tests/fixtures/delete-agent-contract.json?raw";
 import importAgentResultFixture from "../../tests/fixtures/import-agent-result-claude.json?raw";
 import platformDirectoryFixture from "../../tests/fixtures/platform-directory-claude.json?raw";
 import {
   codexModelListSchema,
+  deleteAgentContractFixtureSchema,
   importAgentResultSchema,
   platformDirectorySchema,
 } from "./index";
@@ -81,6 +83,31 @@ describe("importAgentResultSchema", () => {
       }
     });
   }
+});
+
+describe("deleteAgentContractFixtureSchema", () => {
+  it("accepts the shared Rust delete DTO fixture", () => {
+    const fixture: unknown = JSON.parse(deleteAgentContractFixture);
+
+    const parsed = deleteAgentContractFixtureSchema.parse(fixture);
+
+    expect(parsed.previewRequest).toEqual({
+      sourceId: "src_0123456789abcdef01234567",
+      expectedRevision: "revision-1",
+    });
+    expect(parsed.commitRequest).toEqual({
+      deletePlanToken: "delete-plan-token",
+    });
+    expect(parsed.preview.targetPathLabel).toBe(
+      "~/.codex/agents/code_mapper.toml",
+    );
+    expect(parsed.preview.willCreateBackup).toBe(true);
+    expect(parsed.result.warnings).toEqual([
+      "recoveryMetadataIncomplete",
+      "derivedMetadataCleanupFailed",
+      "backupRetentionCleanupFailed",
+    ]);
+  });
 });
 
 describe("codexModelListSchema", () => {
