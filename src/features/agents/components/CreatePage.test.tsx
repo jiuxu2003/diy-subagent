@@ -81,11 +81,11 @@ function templatePackage(
   });
 }
 
-// The backend returns summaries alphabetically by id, so custom-blank
-// arrives in the middle; the page must still pin it first.
+// The backend returns summaries alphabetically by id. The page pins the
+// architecture mapper first and the blank starter immediately after it.
 const summaries = [
   summary("browser_debugger", "浏览器调试员", "在浏览器中复现并调试 UI 问题。"),
-  summary("code_mapper", "代码地图师", "只读梳理代码结构与调用路径。"),
+  summary("code_mapper", "代码库架构梳理专家", "只读梳理代码结构与调用路径。"),
   summary("custom-blank", "自定义", "从空白开始定制一个 subagent。"),
   summary("docs_researcher", "文档研究员", "检索并核对官方文档。"),
   summary("pr_explorer", "PR 探索者", "只读梳理 PR 变更与影响面。"),
@@ -122,6 +122,37 @@ const customBlankPackage: TemplatePackage = templatePackageSchema.parse({
       config: { modelReasoningEffort: "medium", sandboxMode: "read-only" },
     },
     cursor: { platform: "cursor", config: {} },
+  },
+});
+
+const codeMapperPackage: TemplatePackage = templatePackageSchema.parse({
+  manifest: {
+    id: "code_mapper",
+    version: "1.0.0",
+    name: "代码库架构梳理专家",
+    description: "只读定位前后端相关代码路径的探索者。",
+    author: "OpenAI Codex 官方文档示例",
+    source: "builtin",
+    tags: ["代码探索", "调试"],
+    supportedPlatforms: ["codex"],
+    risk: { level: "low", summary: "只读沙盒运行，不修改工作区文件。" },
+    adapterContracts: { codex: "codex-custom-agent-2026-07" },
+  },
+  logicalName: "code_mapper",
+  defaultDescription:
+    "Read-only codebase explorer for locating the relevant frontend and backend code paths.",
+  developerInstructions:
+    "Map the code that owns the failing UI flow.\nIdentify entry points, state transitions, and likely files before the worker starts editing.\n",
+  platformOverrides: {
+    codex: {
+      platform: "codex",
+      config: {
+        model: "gpt-5.4-mini",
+        nicknameCandidates: [],
+        modelReasoningEffort: "medium",
+        sandboxMode: "read-only",
+      },
+    },
   },
 });
 
@@ -170,37 +201,39 @@ afterEach(() => {
 });
 
 describe("CreatePage", () => {
-  it("pins 自定义 first and loads the blank template with codex defaults", async () => {
+  it("pins the architecture mapper first and loads its full Codex draft", async () => {
     ipcMocks.listTemplates.mockResolvedValue(summaries);
-    ipcMocks.getTemplate.mockResolvedValue(customBlankPackage);
+    ipcMocks.getTemplate.mockResolvedValue(codeMapperPackage);
 
     renderCreatePage();
 
     const group = await screen.findByRole("group", { name: "预设模板" });
     const chips = within(group).getAllByRole("button");
     expect(chips.map((chip) => chip.textContent)).toEqual([
+      "代码库架构梳理专家",
       "自定义",
       "浏览器调试员",
-      "代码地图师",
       "文档研究员",
       "PR 探索者",
       "代码评审员",
       "UI 修复师",
     ]);
     expect(chips[0]).toHaveAttribute("aria-pressed", "true");
-    expect(ipcMocks.getTemplate).toHaveBeenCalledWith("custom-blank");
+    expect(ipcMocks.getTemplate).toHaveBeenCalledWith("code_mapper");
 
     expect(await screen.findByRole("textbox", { name: "名称" })).toHaveValue(
-      "",
+      "code_mapper",
     );
-    expect(screen.getByRole("textbox", { name: "遵循指令" })).toHaveValue("");
-    expect(screen.getByLabelText("思考强度")).toHaveTextContent(
-      "medium",
+    expect(screen.getByRole("textbox", { name: "描述" })).toHaveValue(
+      "Read-only codebase explorer for locating the relevant frontend and backend code paths.",
     );
-    expect(screen.getByLabelText("沙盒模式")).toHaveTextContent(
-      "read-only",
+    expect(screen.getByRole("textbox", { name: "遵循指令" })).toHaveValue(
+      codeMapperPackage.developerInstructions,
     );
-    expect(screen.getByText(/从空白开始定制一个 subagent/)).toBeVisible();
+    expect(screen.getByDisplayValue("gpt-5.4-mini")).toBeVisible();
+    expect(screen.getByLabelText("思考强度")).toHaveTextContent("medium");
+    expect(screen.getByLabelText("沙盒模式")).toHaveTextContent("read-only");
+    expect(screen.getByText(/只读梳理代码结构与调用路径/)).toBeVisible();
     expect(
       screen.getByRole("heading", { name: "新建 Subagent" }),
     ).toBeVisible();
@@ -210,12 +243,12 @@ describe("CreatePage", () => {
     const user = userEvent.setup();
     ipcMocks.listTemplates.mockResolvedValue(summaries);
     ipcMocks.getTemplate
-      .mockResolvedValueOnce(customBlankPackage)
+      .mockResolvedValueOnce(codeMapperPackage)
       .mockResolvedValueOnce(reviewerPackage);
 
     renderCreatePage();
     expect(await screen.findByRole("textbox", { name: "名称" })).toHaveValue(
-      "",
+      "code_mapper",
     );
 
     await user.click(screen.getByRole("button", { name: "代码评审员" }));
@@ -234,7 +267,9 @@ describe("CreatePage", () => {
     let resolveNext!: (value: TemplatePackage) => void;
     ipcMocks.listTemplates.mockResolvedValue(summaries);
     ipcMocks.getTemplate
-      .mockResolvedValueOnce(templatePackage("custom-blank", "自定义", "my-agent"))
+      .mockResolvedValueOnce(
+        templatePackage("code_mapper", "代码库架构梳理专家", "my-agent"),
+      )
       .mockImplementationOnce(() =>
         new Promise<TemplatePackage>((resolve) => {
           resolveNext = resolve;
@@ -259,6 +294,25 @@ describe("CreatePage", () => {
 
     expect(await screen.findByDisplayValue("reviewer")).toBeVisible();
     expect(screen.queryByDisplayValue("my-agent")).not.toBeInTheDocument();
+  });
+
+  it("keeps the blank custom template selectable after the default", async () => {
+    const user = userEvent.setup();
+    ipcMocks.listTemplates.mockResolvedValue(summaries);
+    ipcMocks.getTemplate
+      .mockResolvedValueOnce(codeMapperPackage)
+      .mockResolvedValueOnce(customBlankPackage);
+
+    renderCreatePage();
+    expect(await screen.findByDisplayValue("code_mapper")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "自定义" }));
+
+    expect(await screen.findByRole("textbox", { name: "名称" })).toHaveValue(
+      "",
+    );
+    expect(screen.getByRole("textbox", { name: "遵循指令" })).toHaveValue("");
+    expect(ipcMocks.getTemplate).toHaveBeenLastCalledWith("custom-blank");
   });
 
   it("renders no preset chips in import mode", async () => {

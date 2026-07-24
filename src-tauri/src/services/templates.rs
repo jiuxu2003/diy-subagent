@@ -236,6 +236,9 @@ mod tests {
         assert!(summaries
             .iter()
             .any(|summary| summary.id == "custom-blank" && summary.name == "自定义"));
+        assert!(summaries.iter().any(|summary| {
+            summary.id == "code_mapper" && summary.name == "代码库架构梳理专家"
+        }));
         for template in &OFFICIAL_TEMPLATES {
             assert!(
                 summaries.iter().any(|summary| summary.id == template.id),

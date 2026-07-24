@@ -14,7 +14,8 @@ import {
 import { createDraftFromTemplate } from "../types/editorState";
 import { AgentWorkflow } from "./AgentWorkflow";
 
-/** Blank builtin template pinned to the head of the preset chip row. */
+/** Default builtin template and the blank fallback pinned after it. */
+const DEFAULT_TEMPLATE_ID = "code_mapper";
 const CUSTOM_BLANK_TEMPLATE_ID = "custom-blank";
 
 interface CreatePageProps {
@@ -82,19 +83,23 @@ export function CreatePage(
 function TemplateDrivenCreate(
   { onBack, onFinished }: { onBack: () => void; onFinished: () => void },
 ) {
-  const [selectedId, setSelectedId] = useState(CUSTOM_BLANK_TEMPLATE_ID);
+  const [selectedId, setSelectedId] = useState(DEFAULT_TEMPLATE_ID);
   const templates = useTemplates();
   const template = useTemplate(selectedId);
 
-  // The backend lists templates alphabetically by id; the blank starter is
-  // pinned to the head so the chip row always opens with 「自定义」.
+  // The backend lists templates alphabetically by id. The architecture mapper
+  // is the useful default, with the blank starter kept immediately after it.
   const orderedTemplates = useMemo(() => {
     if (!templates.data) {
       return null;
     }
     return [
+      ...templates.data.filter((item) => item.id === DEFAULT_TEMPLATE_ID),
       ...templates.data.filter((item) => item.id === CUSTOM_BLANK_TEMPLATE_ID),
-      ...templates.data.filter((item) => item.id !== CUSTOM_BLANK_TEMPLATE_ID),
+      ...templates.data.filter((item) =>
+        item.id !== DEFAULT_TEMPLATE_ID &&
+        item.id !== CUSTOM_BLANK_TEMPLATE_ID
+      ),
     ];
   }, [templates.data]);
 
