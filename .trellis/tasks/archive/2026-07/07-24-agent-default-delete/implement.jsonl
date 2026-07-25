@@ -1,0 +1,14 @@
+{"file":".trellis/spec/backend/index.md","reason":"Backend ownership and mutation pre-development checklist for the revised permanent delete flow."}
+{"file":".trellis/spec/backend/directory-structure.md","reason":"Keep commands thin and keep filesystem mutation in the service/infrastructure layers."}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Stable safe errors for pre-delete conflicts and post-delete verification uncertainty."}
+{"file":".trellis/spec/backend/logging-guidelines.md","reason":"Permanent delete logging must remain privacy-safe and payload-free."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Preview/token/safe path/revision contracts and the revised delete scenario."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Native files remain authoritative; imported-source cleanup is derived metadata only."}
+{"file":".trellis/spec/frontend/index.md","reason":"Frontend ownership and pre-development checklist."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Reuse existing Radix dialog, design tokens, danger action, and accessibility behavior."}
+{"file":".trellis/spec/frontend/hook-guidelines.md","reason":"Maintain typed preview/commit hooks and non-optimistic inventory updates."}
+{"file":".trellis/spec/frontend/state-management.md","reason":"Use a discriminated destructive-action state machine and preserve native-file authority."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Keep Rust serde and TypeScript Zod delete contracts synchronized."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Require behavioral, keyboard, focus, conflict, and destructive-action tests."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Review contract, service, filesystem, and UI boundaries together."}
+{"file":".trellis/tasks/07-24-agent-default-delete/research/current-flow-and-delete-safety.md","reason":"Repository evidence and revised permanent-delete scope for this task."}

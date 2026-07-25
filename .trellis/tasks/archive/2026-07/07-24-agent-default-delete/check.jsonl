@@ -1,0 +1,11 @@
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Verify delete keeps preview/token/path/revision controls while removing only delete backup/recovery."}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Verify safe pre-delete and post-delete verification error semantics."}
+{"file":".trellis/spec/backend/logging-guidelines.md","reason":"Verify permanent-delete logs contain no absolute paths, content, prompts, secrets, or raw payloads."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Verify derived imported-source cleanup cannot override disk truth."}
+{"file":".trellis/spec/frontend/component-guidelines.md","reason":"Verify Radix focus/escape behavior, danger action, and existing visual tokens."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Verify destructive UI, keyboard behavior, feedback, and tests."}
+{"file":".trellis/spec/frontend/hook-guidelines.md","reason":"Verify separate preview/commit mutation behavior and no optimistic delete."}
+{"file":".trellis/spec/frontend/state-management.md","reason":"Verify old consumed tokens cannot become confirmable again."}
+{"file":".trellis/spec/frontend/type-safety.md","reason":"Verify DTO/Zod fixture synchronization after removing backup/recovery fields."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Verify every delete boundary and source-of-truth transition."}
+{"file":".trellis/tasks/07-24-agent-default-delete/research/current-flow-and-delete-safety.md","reason":"Check the implementation against revised scope and existing code evidence."}
