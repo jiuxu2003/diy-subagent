@@ -294,7 +294,6 @@ export const deleteAgentPreviewSchema = z.object({
 	platform: agentPlatformSchema,
 	targetPathLabel: z.string().min(1),
 	currentRevision: z.string().min(1),
-	willCreateBackup: z.literal(true),
 });
 export type DeleteAgentPreview = z.infer<typeof deleteAgentPreviewSchema>;
 
@@ -305,21 +304,11 @@ export type CommitAgentDeleteRequest = z.infer<
 	typeof commitAgentDeleteRequestSchema
 >;
 
-const deleteAgentWarningSchema = z.enum([
-	"recoveryMetadataIncomplete",
-	"derivedMetadataCleanupFailed",
-	"backupRetentionCleanupFailed",
-]);
-export type DeleteAgentWarning = z.infer<typeof deleteAgentWarningSchema>;
-
 export const deleteAgentResultSchema = z.object({
 	operationId: z.string().min(1),
 	sourceId: z.string().min(1),
 	platform: agentPlatformSchema,
 	targetPathLabel: z.string().min(1),
-	backupId: z.string().min(1),
-	recoveryId: z.string().min(1),
-	warnings: z.array(deleteAgentWarningSchema),
 });
 export type DeleteAgentResult = z.infer<typeof deleteAgentResultSchema>;
 

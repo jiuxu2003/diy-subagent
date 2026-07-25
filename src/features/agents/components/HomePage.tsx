@@ -4,8 +4,6 @@ import { useState } from "react";
 import type {
 	AgentDraft,
 	AgentPlatform,
-	DeleteAgentResult,
-	DeleteAgentWarning,
 	DiscoveredAgent,
 } from "../../../contracts";
 import { Button } from "../../../components/ui/Button";
@@ -17,15 +15,11 @@ import {
 	type CommitAgentDeleteOutcome,
 	useImportAgent,
 	useInventory,
-	useRevealRecoveryDirectory,
 } from "../hooks/useAgents";
 import { platformInstallStatuses } from "../lib/platformStatus";
 import { DeleteAgentDialog } from "./DeleteAgentDialog";
 
 /** Only abnormal parse states carry a pill; a healthy card stays clean. */
-const DERIVED_METADATA_CLEANUP_WARNING: DeleteAgentWarning =
-	"derivedMetadataCleanupFailed";
-
 const parseStatusPills = {
 	readOnlyUnsupported: {
 		tone: "warning",
@@ -47,12 +41,9 @@ interface HomePageProps {
 export function HomePage({ platform, onImported }: HomePageProps) {
 	const inventory = useInventory();
 	const importAgent = useImportAgent();
-	const revealRecovery = useRevealRecoveryDirectory();
 	const [actionError, setActionError] = useState<string | null>(null);
-	const [deleteFeedback, setDeleteFeedback] = useState<{
-		result: DeleteAgentResult;
-		inventoryRefreshFailed: boolean;
-	} | null>(null);
+	const [deleteFeedback, setDeleteFeedback] =
+		useState<CommitAgentDeleteOutcome | null>(null);
 
 	const importSource = async (source: DiscoveredAgent) => {
 		setActionError(null);
@@ -62,15 +53,6 @@ export function HomePage({ platform, onImported }: HomePageProps) {
 				expectedRevision: source.revision,
 			});
 			onImported(result.draft);
-		} catch (error: unknown) {
-			setActionError(errorMessage(error));
-		}
-	};
-
-	const revealDeleteBackup = async (recoveryId: string) => {
-		setActionError(null);
-		try {
-			await revealRecovery.mutateAsync(recoveryId);
 		} catch (error: unknown) {
 			setActionError(errorMessage(error));
 		}
@@ -117,11 +99,7 @@ export function HomePage({ platform, onImported }: HomePageProps) {
 				<DeleteSuccessFeedback
 					feedback={deleteFeedback}
 					isRefreshing={inventory.isFetching}
-					isRevealing={revealRecovery.isPending}
 					onRefresh={() => void refreshAfterDelete()}
-					onReveal={() =>
-						void revealDeleteBackup(deleteFeedback.result.recoveryId)
-					}
 				/>
 			) : null}
 
@@ -237,36 +215,22 @@ function AgentSourceCard({
 function DeleteSuccessFeedback({
 	feedback,
 	isRefreshing,
-	isRevealing,
 	onRefresh,
-	onReveal,
 }: {
-	feedback: {
-		result: DeleteAgentResult;
-		inventoryRefreshFailed: boolean;
-	};
+	feedback: CommitAgentDeleteOutcome;
 	isRefreshing: boolean;
-	isRevealing: boolean;
 	onRefresh: () => void;
-	onReveal: () => void;
 }) {
-	const hasCleanupWarning = feedback.result.warnings.length > 0;
-	const shouldRefresh =
-		feedback.inventoryRefreshFailed ||
-		feedback.result.warnings.includes(DERIVED_METADATA_CLEANUP_WARNING);
-	const message = hasCleanupWarning
-		? "已删除并保留备份，但部分后台清理未完成。"
-		: feedback.inventoryRefreshFailed
-			? "已删除并创建备份，但列表刷新失败。"
-			: "已删除并创建备份。";
+	const message = feedback.inventoryRefreshFailed
+		? "已删除，但列表刷新失败。"
+		: "已删除。";
 	return (
 		<div
 			className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--success-soft)] px-4 py-3 text-sm text-[var(--success)]"
 			role="status"
 		>
 			<p>{message}</p>
-			<div className="flex flex-wrap gap-2">
-				{shouldRefresh ? (
+			{feedback.inventoryRefreshFailed ? (
 					<Button
 						disabled={isRefreshing}
 						onClick={onRefresh}
@@ -276,15 +240,6 @@ function DeleteSuccessFeedback({
 						刷新列表
 					</Button>
 				) : null}
-				<Button
-					disabled={isRevealing}
-					onClick={onReveal}
-					size="sm"
-					variant="secondary"
-				>
-					在 Finder 中查看备份
-				</Button>
-			</div>
 		</div>
 	);
 }

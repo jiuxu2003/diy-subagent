@@ -75,7 +75,9 @@ export function AgentFilePreview({
 - Validation must run before preview; preview must run before commit.
 - Dirty state is derived from the draft and source revision, not manually
   toggled in unrelated event handlers.
-- Destructive actions require explicit confirmation and explain backup/recovery.
+- Destructive actions require explicit confirmation and state whether the action
+  is recoverable. When no backup exists, explicitly say that deletion is
+  permanent and cannot be restored.
 
 ---
 
@@ -218,6 +220,10 @@ are inert in plain-web Playwright runs.
 - Icon-only buttons require an accessible name.
 - Validation errors connect to fields with `aria-describedby`.
 - Modal dialogs trap focus, restore focus, and support Escape where safe.
+- Once a destructive commit starts, a synchronous in-flight lock must block
+  duplicate submission, Escape, overlay dismissal, and `Dialog.Close` /
+  `onOpenChange` before React can render the pending state. Rendered state alone
+  is insufficient because multiple events can fire in the same tick.
 - Async operations announce status without repeatedly stealing focus.
 - Color is never the only indicator for platform, validation, or diff state.
 - Reduced motion and sufficient contrast are mandatory.

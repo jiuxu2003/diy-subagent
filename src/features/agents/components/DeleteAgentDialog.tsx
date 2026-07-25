@@ -13,7 +13,6 @@ import {
   type CommitAgentDeleteOutcome,
   useCommitAgentDelete,
   usePreviewAgentDelete,
-  useRevealRecoveryDirectory,
 } from "../hooks/useAgents";
 
 type DeleteState =
@@ -34,7 +33,6 @@ type DeleteState =
       source: DiscoveredAgent;
       message: string;
       nextAction: "refresh" | "repreview" | "none";
-      recoveryId: string | null;
     };
 
 type DeleteAction =
@@ -45,7 +43,6 @@ type DeleteAction =
       type: "fail";
       message: string;
       nextAction: "refresh" | "repreview" | "none";
-      recoveryId: string | null;
     }
   | { type: "close" }
   | { type: "complete" };
@@ -81,7 +78,6 @@ function deleteReducer(state: DeleteState, action: DeleteAction): DeleteState {
         source: state.source,
         message: action.message,
         nextAction: action.nextAction,
-        recoveryId: action.recoveryId,
       };
     case "close":
       return state.status === "committing" ? state : { status: "closed" };
@@ -103,12 +99,13 @@ export function DeleteAgentDialog({
 }: DeleteAgentDialogProps) {
   const [state, dispatch] = useReducer(deleteReducer, { status: "closed" });
   const requestSequence = useRef(0);
+  const commitInFlight = useRef(false);
   const queryClient = useQueryClient();
   const previewDelete = usePreviewAgentDelete();
   const commitDelete = useCommitAgentDelete();
-  const revealRecovery = useRevealRecoveryDirectory();
   const isCommitting = state.status === "committing";
   const open = state.status !== "closed";
+  const isCloseLocked = () => commitInFlight.current || isCommitting;
 
   const requestPreview = async () => {
     const requestId = ++requestSequence.current;
@@ -129,7 +126,7 @@ export function DeleteAgentDialog({
   };
 
   const close = () => {
-    if (isCommitting) {
+    if (isCloseLocked()) {
       return;
     }
     requestSequence.current += 1;
@@ -137,9 +134,10 @@ export function DeleteAgentDialog({
   };
 
   const confirmDelete = async () => {
-    if (state.status !== "ready") {
+    if (state.status !== "ready" || commitInFlight.current) {
       return;
     }
+    commitInFlight.current = true;
     const token = state.preview.token;
     dispatch({ type: "commit" });
     try {
@@ -148,6 +146,8 @@ export function DeleteAgentDialog({
       dispatch({ type: "complete" });
     } catch (error: unknown) {
       dispatch(failureAction(error));
+    } finally {
+      commitInFlight.current = false;
     }
   };
 
@@ -158,14 +158,6 @@ export function DeleteAgentDialog({
         { queryKey: queryKeys.inventory.all, refetchType: "all" },
         { throwOnError: true },
       );
-    } catch (error: unknown) {
-      onActionError(errorMessage(error));
-    }
-  };
-
-  const revealBackup = async (recoveryId: string) => {
-    try {
-      await revealRecovery.mutateAsync(recoveryId);
     } catch (error: unknown) {
       onActionError(errorMessage(error));
     }
@@ -203,17 +195,17 @@ export function DeleteAgentDialog({
         <Dialog.Content
           className="fixed left-1/2 top-1/2 z-[101] w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-2xl outline-none"
           onEscapeKeyDown={(event) => {
-            if (isCommitting) {
+            if (isCloseLocked()) {
               event.preventDefault();
             }
           }}
           onInteractOutside={(event) => {
-            if (isCommitting) {
+            if (isCloseLocked()) {
               event.preventDefault();
             }
           }}
           onPointerDownOutside={(event) => {
-            if (isCommitting) {
+            if (isCloseLocked()) {
               event.preventDefault();
             }
           }}
@@ -224,7 +216,7 @@ export function DeleteAgentDialog({
                 删除 {source.logicalName}？
               </Dialog.Title>
               <Dialog.Description className="mt-2 text-sm leading-6 text-[var(--text-muted)]">
-                删除前会自动创建备份。旧备份会按应用的保留策略清理。
+                删除后无法恢复。
               </Dialog.Description>
             </div>
             {!isCommitting ? (
@@ -239,7 +231,7 @@ export function DeleteAgentDialog({
           <div aria-live="polite" className="mt-5">
             {state.status === "previewing" ? (
               <p className="text-sm text-[var(--text-muted)]">
-                正在检查文件状态和备份条件…
+                正在检查文件状态…
               </p>
             ) : null}
             {state.status === "ready" || state.status === "committing" ? (
@@ -272,15 +264,6 @@ export function DeleteAgentDialog({
             {state.status === "committing" ? (
               <Button disabled variant="danger">
                 正在删除…
-              </Button>
-            ) : null}
-            {state.status === "failed" && state.recoveryId ? (
-              <Button
-                disabled={revealRecovery.isPending}
-                onClick={() => void revealBackup(state.recoveryId ?? "")}
-                variant="secondary"
-              >
-                在 Finder 中查看备份
               </Button>
             ) : null}
             {state.status === "failed" && state.nextAction === "refresh" ? (
@@ -336,26 +319,23 @@ function DeleteFact({
 
 function failureAction(error: unknown): DeleteAction {
   if (error instanceof IpcError) {
-    const recovery = error.payload.recovery;
-    if (recovery?.action === "revealRecoveryDirectory") {
+    if (error.payload.code === "agent.verification_failed") {
       return {
         type: "fail",
-        message: error.payload.message,
-        nextAction: "none",
-        recoveryId: recovery.recoveryId,
+        message: "删除结果未能确认，请刷新列表核实。",
+        nextAction: "refresh",
       };
     }
     return {
       type: "fail",
       message: error.payload.message,
-      nextAction: recovery?.action === "refresh" ? "refresh" : "repreview",
-      recoveryId: null,
+      nextAction:
+        error.payload.recovery?.action === "refresh" ? "refresh" : "repreview",
     };
   }
   return {
     type: "fail",
     message: errorMessage(error),
     nextAction: "repreview",
-    recoveryId: null,
   };
 }

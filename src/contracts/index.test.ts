@@ -101,12 +101,13 @@ describe("deleteAgentContractFixtureSchema", () => {
     expect(parsed.preview.targetPathLabel).toBe(
       "~/.codex/agents/code_mapper.toml",
     );
-    expect(parsed.preview.willCreateBackup).toBe(true);
-    expect(parsed.result.warnings).toEqual([
-      "recoveryMetadataIncomplete",
-      "derivedMetadataCleanupFailed",
-      "backupRetentionCleanupFailed",
-    ]);
+		expect(parsed.preview.currentRevision).toBe("revision-1");
+		expect(parsed.result).toEqual({
+			operationId: "01234567-89ab-4cde-8fab-0123456789ab",
+			sourceId: "src_0123456789abcdef01234567",
+			platform: "codex",
+			targetPathLabel: "~/.codex/agents/code_mapper.toml",
+		});
   });
 });
 

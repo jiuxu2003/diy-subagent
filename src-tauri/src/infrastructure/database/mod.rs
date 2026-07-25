@@ -270,6 +270,24 @@ impl Database {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn backup_operation_ids(&self) -> Result<Vec<String>, AppError> {
+        let connection = self.connection.lock();
+        let mut statement = connection
+            .prepare("SELECT DISTINCT operation_id FROM backup_manifests ORDER BY operation_id")
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "准备备份索引查询失败。").with_source(source)
+            })?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "查询备份索引失败。").with_source(source)
+            })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|source| {
+            AppError::new(AppErrorKind::Database, "读取备份索引结果失败。").with_source(source)
+        })
+    }
+
     pub fn prunable_backup_operation_ids(&self, retain: usize) -> Result<Vec<String>, AppError> {
         let connection = self.connection.lock();
         let mut statement = connection
@@ -292,38 +310,6 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(|source| {
             AppError::new(AppErrorKind::Database, "读取待清理备份结果失败。").with_source(source)
         })
-    }
-
-    pub fn set_backup_operation_manual_recovery(
-        &self,
-        operation_id: &str,
-        is_manual_recovery_required: bool,
-    ) -> Result<(), AppError> {
-        let connection = self.connection.lock();
-        let updated = connection
-            .execute(
-                "UPDATE backup_manifests
-                 SET is_manual_recovery_required = ?2
-                 WHERE operation_id = ?1",
-                params![
-                    operation_id,
-                    if is_manual_recovery_required {
-                        1_i64
-                    } else {
-                        0_i64
-                    },
-                ],
-            )
-            .map_err(|source| {
-                AppError::new(AppErrorKind::Database, "更新备份恢复状态失败。").with_source(source)
-            })?;
-        if updated == 0 {
-            return Err(AppError::new(
-                AppErrorKind::Database,
-                "未找到需要更新的备份恢复记录。",
-            ));
-        }
-        Ok(())
     }
 
     pub fn delete_backup_operation(&self, operation_id: &str) -> Result<(), AppError> {
@@ -413,32 +399,6 @@ mod tests {
             .imported_path_hashes()
             .expect("import metadata reads")
             .is_empty());
-    }
-
-    #[test]
-    fn backup_operation_can_transition_from_manual_recovery_to_ordinary() {
-        let database = Database::in_memory().expect("database initializes");
-        database
-            .record_backup(BackupRecord {
-                id: "backup-id",
-                operation_id: "operation-id",
-                platform: AgentPlatform::Claude,
-                target_path_hash: "target",
-                backup_file_name: "agent.md",
-                content_hash: "content",
-                created_at_ms: 1,
-                is_manual_recovery_required: true,
-            })
-            .expect("backup record writes");
-
-        database
-            .set_backup_operation_manual_recovery("operation-id", false)
-            .expect("backup state finalizes");
-
-        assert!(database
-            .prunable_backup_operation_ids(0)
-            .expect("ordinary backup is prunable")
-            .contains(&"operation-id".to_owned()));
     }
 
     #[test]

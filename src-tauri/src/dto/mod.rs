@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::agents::{
-        AgentDraft, AgentPlatform, DeleteAgentPreview, DeleteAgentResult, DeleteAgentWarning,
-        DeletePlanToken, InventoryGroup, NativeFormat, PlatformDirectory, SourceId, SourceRevision,
-        TargetSelection, ValidationIssue, WritePlanToken,
+        AgentDraft, AgentPlatform, DeleteAgentPreview, DeleteAgentResult, DeletePlanToken,
+        InventoryGroup, NativeFormat, PlatformDirectory, SourceId, SourceRevision, TargetSelection,
+        ValidationIssue, WritePlanToken,
     },
     error::{AppError, RecoveryAction},
     services::{ImportAgentResult, InventoryScan, ModelList, NativeAgentContent},
@@ -111,7 +111,6 @@ pub struct DeleteAgentPreviewDto {
     pub platform: AgentPlatform,
     pub target_path_label: String,
     pub current_revision: SourceRevision,
-    pub will_create_backup: bool,
 }
 
 impl From<DeleteAgentPreview> for DeleteAgentPreviewDto {
@@ -123,7 +122,6 @@ impl From<DeleteAgentPreview> for DeleteAgentPreviewDto {
             platform: value.platform,
             target_path_label: value.target_path_label,
             current_revision: value.current_revision,
-            will_create_backup: value.will_create_backup,
         }
     }
 }
@@ -135,9 +133,6 @@ pub struct DeleteAgentResultDto {
     pub source_id: SourceId,
     pub platform: AgentPlatform,
     pub target_path_label: String,
-    pub backup_id: String,
-    pub recovery_id: String,
-    pub warnings: Vec<DeleteAgentWarning>,
 }
 
 impl From<DeleteAgentResult> for DeleteAgentResultDto {
@@ -147,9 +142,6 @@ impl From<DeleteAgentResult> for DeleteAgentResultDto {
             source_id: value.source_id,
             platform: value.platform,
             target_path_label: value.target_path_label,
-            backup_id: value.backup_id,
-            recovery_id: value.recovery_id,
-            warnings: value.warnings,
         }
     }
 }
@@ -252,8 +244,8 @@ mod tests {
 
     use super::*;
     use crate::domain::agents::{
-        ClaudeOverride, DeleteAgentPreview, DeleteAgentResult, DeleteAgentWarning, DeletePlanToken,
-        DraftProvenance, PlatformOverride,
+        ClaudeOverride, DeleteAgentPreview, DeleteAgentResult, DeletePlanToken, DraftProvenance,
+        PlatformOverride,
     };
 
     #[test]
@@ -356,20 +348,12 @@ mod tests {
                 platform: AgentPlatform::Codex,
                 target_path_label: "~/.codex/agents/code_mapper.toml".to_owned(),
                 current_revision: SourceRevision("revision-1".to_owned()),
-                will_create_backup: true,
             }),
             result: DeleteAgentResultDto::from(DeleteAgentResult {
                 operation_id: "01234567-89ab-4cde-8fab-0123456789ab".to_owned(),
                 source_id: SourceId("src_0123456789abcdef01234567".to_owned()),
                 platform: AgentPlatform::Codex,
                 target_path_label: "~/.codex/agents/code_mapper.toml".to_owned(),
-                backup_id: "89abcdef-0123-4567-89ab-cdef01234567".to_owned(),
-                recovery_id: "01234567-89ab-4cde-8fab-0123456789ab".to_owned(),
-                warnings: vec![
-                    DeleteAgentWarning::RecoveryMetadataIncomplete,
-                    DeleteAgentWarning::DerivedMetadataCleanupFailed,
-                    DeleteAgentWarning::BackupRetentionCleanupFailed,
-                ],
             }),
         };
         let actual = serde_json::to_value(fixture).expect("delete fixture serializes");

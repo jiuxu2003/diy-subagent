@@ -15,9 +15,9 @@ use crate::{
     domain::{
         agents::{
             validate_agent_draft, AgentDraft, AgentPlatform, BatchCommitResult, ConflictAction,
-            DeleteAgentPreview, DeleteAgentResult, DeleteAgentWarning, DeletePlanToken,
-            DiscoveredAgent, DraftProvenance, InventoryGroup, NativeFormat, OwnershipStatus,
-            ParseStatus, PlatformDirectory, PreviewBatch, PreviewTarget, SourceId, SourceRevision,
+            DeleteAgentPreview, DeleteAgentResult, DeletePlanToken, DiscoveredAgent,
+            DraftProvenance, InventoryGroup, NativeFormat, OwnershipStatus, ParseStatus,
+            PlatformDirectory, PreviewBatch, PreviewTarget, SourceId, SourceRevision,
             TargetSelection, WritePlanToken,
         },
         ports::Clock,
@@ -409,7 +409,6 @@ impl AgentApplicationService {
             platform: source.platform,
             target_path_label: safe_path_label(&source.path, self.paths.home_dir()),
             current_revision,
-            will_create_backup: true,
         })
     }
 
@@ -437,20 +436,12 @@ impl AgentApplicationService {
             .with_recovery(RecoveryAction::Refresh));
         }
         let target_path_hash = hash_path(&plan.target)?;
-        let mut result = self.transaction.commit_delete(plan)?;
+        let result = self.transaction.commit_delete(plan)?;
         self.sources.remove(&result.source_id.0);
         if let Err(error) = self
             .database
             .delete_imported_source_by_path_hash(&target_path_hash)
         {
-            if !result
-                .warnings
-                .contains(&DeleteAgentWarning::DerivedMetadataCleanupFailed)
-            {
-                result
-                    .warnings
-                    .push(DeleteAgentWarning::DerivedMetadataCleanupFailed);
-            }
             tracing::warn!(
                 operation_id = %result.operation_id,
                 platform = %result.platform,
@@ -460,8 +451,6 @@ impl AgentApplicationService {
                 "derived source metadata cleanup failed after verified delete"
             );
         }
-        result.warnings.sort_by_key(|warning| warning.sort_key());
-        result.warnings.dedup();
         Ok(result)
     }
 
@@ -917,7 +906,6 @@ mod tests {
 
         assert_eq!(preview.source_id, source.source_id);
         assert_eq!(preview.platform, AgentPlatform::Codex);
-        assert!(preview.will_create_backup);
         assert_eq!(preview.current_revision, source.revision);
 
         let result = harness
@@ -926,22 +914,12 @@ mod tests {
             .expect("delete commit succeeds");
 
         assert_eq!(result.platform, AgentPlatform::Codex);
-        assert!(result.warnings.is_empty());
         assert!(!codex_path.exists());
         assert_eq!(
             std::fs::read(&claude_path).expect("Claude source remains readable"),
             claude_bytes
         );
         assert!(harness.service.sources.get(&source.source_id.0).is_err());
-        let recovery_path = harness
-            .service
-            .recovery_path(&result.recovery_id)
-            .expect("delete backup directory resolves");
-        assert!(recovery_path.join("manifest.json").is_file());
-        assert!(std::fs::read_dir(&recovery_path)
-            .expect("backup directory reads")
-            .filter_map(Result::ok)
-            .any(|entry| entry.file_name() != "manifest.json"));
         assert!(harness
             .service
             .scan_installed_agents(None)
@@ -977,15 +955,10 @@ mod tests {
             .make_imported_source_cleanup_fail()
             .expect("derived cleanup fault installs");
 
-        let result = harness
+        harness
             .service
             .commit_agent_delete(&preview.token)
             .expect("derived cleanup failure does not reverse verified delete");
-
-        assert_eq!(
-            result.warnings,
-            vec![DeleteAgentWarning::DerivedMetadataCleanupFailed]
-        );
         assert!(!path.exists());
         assert!(harness.service.sources.get(&source.source_id.0).is_err());
         assert!(harness

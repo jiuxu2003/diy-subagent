@@ -12,20 +12,12 @@
     "sourceId": "src_0123456789abcdef01234567",
     "platform": "codex",
     "targetPathLabel": "~/.codex/agents/code_mapper.toml",
-    "currentRevision": "revision-1",
-    "willCreateBackup": true
+    "currentRevision": "revision-1"
   },
   "result": {
     "operationId": "01234567-89ab-4cde-8fab-0123456789ab",
     "sourceId": "src_0123456789abcdef01234567",
     "platform": "codex",
-    "targetPathLabel": "~/.codex/agents/code_mapper.toml",
-    "backupId": "89abcdef-0123-4567-89ab-cdef01234567",
-    "recoveryId": "01234567-89ab-4cde-8fab-0123456789ab",
-    "warnings": [
-      "recoveryMetadataIncomplete",
-      "derivedMetadataCleanupFailed",
-      "backupRetentionCleanupFailed"
-    ]
+    "targetPathLabel": "~/.codex/agents/code_mapper.toml"
   }
 }

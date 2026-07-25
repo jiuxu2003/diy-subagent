@@ -15,25 +15,6 @@ pub struct DeleteAgentPreview {
     pub platform: AgentPlatform,
     pub target_path_label: String,
     pub current_revision: SourceRevision,
-    pub will_create_backup: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DeleteAgentWarning {
-    RecoveryMetadataIncomplete,
-    DerivedMetadataCleanupFailed,
-    BackupRetentionCleanupFailed,
-}
-
-impl DeleteAgentWarning {
-    pub const fn sort_key(self) -> u8 {
-        match self {
-            Self::RecoveryMetadataIncomplete => 0,
-            Self::DerivedMetadataCleanupFailed => 1,
-            Self::BackupRetentionCleanupFailed => 2,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +24,4 @@ pub struct DeleteAgentResult {
     pub source_id: SourceId,
     pub platform: AgentPlatform,
     pub target_path_label: String,
-    pub backup_id: String,
-    pub recovery_id: String,
-    pub warnings: Vec<DeleteAgentWarning>,
 }

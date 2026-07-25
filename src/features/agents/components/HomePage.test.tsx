@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -25,7 +25,6 @@ const ipcMocks = vi.hoisted(() => ({
   importAgentForEditing: vi.fn(),
   previewAgentDelete: vi.fn(),
   commitAgentDelete: vi.fn(),
-  revealRecoveryDirectory: vi.fn(),
 }));
 
 vi.mock("../../../lib/ipc/client", async (importOriginal) => {
@@ -168,8 +167,9 @@ describe("HomePage", () => {
       await screen.findByRole("heading", { name: "code-reviewer" }),
     ).toBeVisible();
     expect(screen.getByText("~/.codex/agents/code-reviewer.md")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: "docs-writer" }))
-      .not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "docs-writer" }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps a healthy card clean and exposes edit plus delete actions", async () => {
@@ -178,15 +178,18 @@ describe("HomePage", () => {
     renderHomePage("codex");
 
     expect(await screen.findByRole("button", { name: "编辑" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "删除 code-reviewer" }))
-      .toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "删除 code-reviewer" }),
+    ).toBeEnabled();
     // valid + imported sources carry no pill; these labels are retired.
     expect(screen.queryByText("可导入")).not.toBeInTheDocument();
     expect(screen.queryByText("已导入")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "查看文件" }))
-      .not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Finder" }))
-      .not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "查看文件" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Finder" }),
+    ).not.toBeInTheDocument();
   });
 
   it("pills abnormal parse states and disables editing with a hint", async () => {
@@ -202,13 +205,16 @@ describe("HomePage", () => {
     for (const button of editButtons) {
       expect(button).toBeDisabled();
     }
-    expect(screen.getByRole("button", { name: "删除 broken-agent" }))
-      .toBeEnabled();
-    expect(screen.getByRole("button", { name: "删除 readonly-agent" }))
-      .toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "删除 broken-agent" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "删除 readonly-agent" }),
+    ).toBeEnabled();
     expect(screen.getByTitle("该文件无法解析，暂不能编辑")).toBeInTheDocument();
-    expect(screen.getByTitle("该文件为只读格式，暂不能编辑"))
-      .toBeInTheDocument();
+    expect(
+      screen.getByTitle("该文件为只读格式，暂不能编辑"),
+    ).toBeInTheDocument();
   });
 
   it("shows the not-detected empty state for an undetected platform", async () => {
@@ -225,8 +231,9 @@ describe("HomePage", () => {
 
     renderHomePage("codex");
 
-    expect(await screen.findByText("已安装 Codex，暂无 subagent"))
-      .toBeVisible();
+    expect(
+      await screen.findByText("已安装 Codex，暂无 subagent"),
+    ).toBeVisible();
     expect(screen.getByText("点右上角 + 从模板开始")).toBeVisible();
   });
 
@@ -246,9 +253,7 @@ describe("HomePage", () => {
       name: "删除 code-reviewer",
     });
     await user.click(deleteButton);
-    expect(
-      await screen.findByText("正在检查文件状态和备份条件…"),
-    ).toBeVisible();
+    expect(await screen.findByText("正在检查文件状态…")).toBeVisible();
 
     await user.keyboard("{Escape}");
     await waitFor(() => {
@@ -286,6 +291,7 @@ describe("HomePage", () => {
         screen.getByText(deleteContract.preview.targetPathLabel),
       ).toBeVisible();
       expect(screen.getByText(/其他平台的同名智能体不受影响/)).toBeVisible();
+      expect(screen.getByText("删除后无法恢复。")).toBeVisible();
     };
     const expectClosedWithFocus = async () => {
       await waitFor(() => {
@@ -319,7 +325,7 @@ describe("HomePage", () => {
     expect(ipcMocks.scanInstalledAgents).toHaveBeenCalledTimes(1);
   });
 
-  it("commits the preview token before showing success and backup actions", async () => {
+  it("commits the preview token before showing permanent-delete success", async () => {
     const user = userEvent.setup();
     ipcMocks.scanInstalledAgents.mockResolvedValue(scanWithSources);
     ipcMocks.previewAgentDelete.mockResolvedValue(deleteContract.preview);
@@ -331,15 +337,13 @@ describe("HomePage", () => {
     );
     await user.click(await screen.findByRole("button", { name: "确认删除" }));
 
-    expect(
-      await screen.findByText("已删除并保留备份，但部分后台清理未完成。"),
-    ).toBeVisible();
+    expect(await screen.findByText("已删除。")).toBeVisible();
     expect(ipcMocks.commitAgentDelete).toHaveBeenCalledWith(
       "delete-plan-token",
     );
     expect(
-      screen.getByRole("button", { name: "在 Finder 中查看备份" }),
-    ).toBeEnabled();
+      screen.queryByRole("button", { name: "在 Finder 中查看备份" }),
+    ).not.toBeInTheDocument();
     await waitFor(() => {
       expect(ipcMocks.scanInstalledAgents.mock.calls.length).toBeGreaterThan(1);
     });
@@ -351,10 +355,7 @@ describe("HomePage", () => {
       .mockResolvedValueOnce(scanWithSources)
       .mockRejectedValueOnce(new Error("refresh failed"));
     ipcMocks.previewAgentDelete.mockResolvedValue(deleteContract.preview);
-    ipcMocks.commitAgentDelete.mockResolvedValue({
-      ...deleteContract.result,
-      warnings: [],
-    });
+    ipcMocks.commitAgentDelete.mockResolvedValue(deleteContract.result);
 
     renderHomePage("codex");
     await user.click(
@@ -362,9 +363,7 @@ describe("HomePage", () => {
     );
     await user.click(await screen.findByRole("button", { name: "确认删除" }));
 
-    expect(
-      await screen.findByText("已删除并创建备份，但列表刷新失败。"),
-    ).toBeVisible();
+    expect(await screen.findByText("已删除，但列表刷新失败。")).toBeVisible();
     expect(screen.getByRole("button", { name: "刷新列表" })).toBeEnabled();
     expect(ipcMocks.commitAgentDelete).toHaveBeenCalledTimes(1);
   });
@@ -385,7 +384,7 @@ describe("HomePage", () => {
           recovery: { action: "recreatePreview" },
         }),
       )
-      .mockResolvedValueOnce({ ...deleteContract.result, warnings: [] });
+      .mockResolvedValueOnce(deleteContract.result);
 
     renderHomePage("codex");
     await user.click(
@@ -416,23 +415,19 @@ describe("HomePage", () => {
     expect(ipcMocks.commitAgentDelete).toHaveBeenLastCalledWith("new-token");
   });
 
-  it("offers only the recovery directory when rollback fails", async () => {
+  it("maps an unconfirmed post-delete result to a refresh-only message", async () => {
     const user = userEvent.setup();
     ipcMocks.scanInstalledAgents.mockResolvedValue(scanWithSources);
     ipcMocks.previewAgentDelete.mockResolvedValue(deleteContract.preview);
     ipcMocks.commitAgentDelete.mockRejectedValue(
       new IpcError({
-        code: "agent.rollback_failed",
-        message: "删除失败且无法自动恢复原文件，请查看本次备份。",
-        operationId: "commit-agent-delete:rollback",
+        code: "agent.verification_failed",
+        message: "internal verification details",
+        operationId: "commit-agent-delete:verification",
         fieldErrors: [],
-        recovery: {
-          action: "revealRecoveryDirectory",
-          recoveryId: "01234567-89ab-4cde-8fab-0123456789ab",
-        },
+        recovery: { action: "refresh" },
       }),
     );
-    ipcMocks.revealRecoveryDirectory.mockResolvedValue(undefined);
 
     renderHomePage("codex");
     await user.click(
@@ -440,19 +435,66 @@ describe("HomePage", () => {
     );
     await user.click(await screen.findByRole("button", { name: "确认删除" }));
 
-    const revealButton = await screen.findByRole("button", {
-      name: "在 Finder 中查看备份",
-    });
+    expect(
+      await screen.findByText("删除结果未能确认，请刷新列表核实。"),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "刷新列表" })).toBeEnabled();
     expect(
       screen.queryByRole("button", { name: "重新检查" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "刷新列表" }),
+      screen.queryByRole("button", { name: "在 Finder 中查看备份" }),
     ).not.toBeInTheDocument();
-    await user.click(revealButton);
-    expect(ipcMocks.revealRecoveryDirectory).toHaveBeenCalledWith(
-      "01234567-89ab-4cde-8fab-0123456789ab",
+  });
+
+  it("locks Escape and Dialog.Close before the committing view renders", async () => {
+    const user = userEvent.setup();
+    let resolveCommit!: (value: typeof deleteContract.result) => void;
+    let closeWasAttempted = false;
+    ipcMocks.scanInstalledAgents.mockResolvedValue(scanWithSources);
+    ipcMocks.previewAgentDelete.mockResolvedValue(deleteContract.preview);
+    ipcMocks.commitAgentDelete.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveCommit = resolve;
+        }),
     );
+
+    renderHomePage("codex");
+    await user.click(
+      await screen.findByRole("button", { name: "删除 code-reviewer" }),
+    );
+    const confirmButton = await screen.findByRole("button", {
+      name: "确认删除",
+    });
+    const attemptCloseAfterConfirm = (event: MouseEvent) => {
+      if (event.target !== confirmButton) {
+        return;
+      }
+      const closeButton = screen.getByRole("button", {
+        name: "关闭删除确认",
+      });
+      fireEvent.keyDown(closeButton, { key: "Escape" });
+      fireEvent.click(closeButton);
+      closeWasAttempted = true;
+    };
+    document.addEventListener("click", attemptCloseAfterConfirm);
+    try {
+      fireEvent.click(confirmButton);
+    } finally {
+      document.removeEventListener("click", attemptCloseAfterConfirm);
+    }
+
+    expect(closeWasAttempted).toBe(true);
+    expect(
+      screen.getByRole("dialog", { name: "删除 code-reviewer？" }),
+    ).toBeVisible();
+    await waitFor(() => {
+      expect(ipcMocks.commitAgentDelete).toHaveBeenCalledTimes(1);
+    });
+
+    resolveCommit(deleteContract.result);
+    expect(await screen.findByText("已删除。")).toBeVisible();
   });
 
   it("blocks Escape and repeated confirmation while deletion is committing", async () => {
@@ -471,11 +513,16 @@ describe("HomePage", () => {
     await user.click(
       await screen.findByRole("button", { name: "删除 code-reviewer" }),
     );
-    await user.click(await screen.findByRole("button", { name: "确认删除" }));
+    const confirmButton = await screen.findByRole("button", {
+      name: "确认删除",
+    });
+    fireEvent.click(confirmButton);
+    fireEvent.click(confirmButton);
 
     expect(
       await screen.findByRole("button", { name: "正在删除…" }),
     ).toBeDisabled();
+    expect(ipcMocks.commitAgentDelete).toHaveBeenCalledTimes(1);
     await user.keyboard("{Escape}");
     expect(
       screen.getByRole("dialog", { name: "删除 code-reviewer？" }),
@@ -490,10 +537,9 @@ describe("HomePage", () => {
     expect(
       screen.queryByRole("button", { name: "关闭删除确认" }),
     ).not.toBeInTheDocument();
-    expect(ipcMocks.commitAgentDelete).toHaveBeenCalledTimes(1);
 
-    resolveCommit({ ...deleteContract.result, warnings: [] });
-    expect(await screen.findByText("已删除并创建备份。")).toBeVisible();
+    resolveCommit(deleteContract.result);
+    expect(await screen.findByText("已删除。")).toBeVisible();
   });
   it("imports a source and hands the draft to onImported", async () => {
     const user = userEvent.setup();
@@ -503,9 +549,7 @@ describe("HomePage", () => {
 
     renderHomePage("codex", onImported);
 
-    await user.click(
-      await screen.findByRole("button", { name: "编辑" }),
-    );
+    await user.click(await screen.findByRole("button", { name: "编辑" }));
 
     await waitFor(() => {
       expect(onImported).toHaveBeenCalledWith(importResult.draft);

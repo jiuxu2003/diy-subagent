@@ -15,7 +15,7 @@ use crate::{
     domain::{
         agents::{
             AgentPlatform, BatchCommitResult, BatchCommitTargetResult, CommitTargetStatus,
-            ConflictAction, DeleteAgentResult, DeleteAgentWarning,
+            ConflictAction, DeleteAgentResult,
         },
         ports::Clock,
     },
@@ -23,7 +23,7 @@ use crate::{
     infrastructure::{
         database::{BackupRecord, Database},
         filesystem::{
-            content_revision, ensure_safe_file_parent, ensure_safe_root, hash_bytes, hash_path,
+            content_revision, ensure_safe_root, hash_bytes, hash_path,
             resolve_existing_regular_file, safe_path_label, sync_parent_directory, write_atomic,
         },
         paths::PlatformPathResolver,
@@ -41,14 +41,9 @@ enum TransactionStage {
     AfterWrite,
     BeforeVerification,
     Rollback,
-    BeforeDeletePreparedMetadata,
     BeforeDelete,
     AfterDelete,
     BeforeDeleteVerification,
-    DeleteRollback,
-    FinalizeDeleteManifest,
-    FinalizeDeleteMetadata,
-    DeleteRetention,
 }
 
 trait TransactionFaultInjector: Send + Sync {
@@ -210,100 +205,16 @@ impl BatchTransactionCoordinator {
         &self,
         plan: crate::infrastructure::delete_plan_store::StoredDeletePlan,
     ) -> Result<DeleteAgentResult, AppError> {
-        let (_, original_bytes) = self.delete_preflight(&plan)?;
         let operation_id = Uuid::new_v4().to_string();
-        let operation_backup_root = self.backups_root.join(&operation_id);
-        let backup_id = Uuid::new_v4().to_string();
-        let target_file_name = plan
-            .target
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("agent.bin");
-        let backup_path = operation_backup_root.join(format!(
-            "{}-{}-{}",
-            plan.platform.as_str(),
-            backup_id,
-            target_file_name
-        ));
-        let target_path_hash = hash_path(&plan.target)?;
         let path_label = safe_path_label(&plan.target, self.paths.home_dir());
 
-        let prepared_result = (|| {
-            write_atomic(&backup_path, &original_bytes).map_err(|source| {
-                AppError::new(AppErrorKind::BackupFailed, "创建删除前备份失败。")
-                    .with_source(source)
-            })?;
-            std::fs::set_permissions(&backup_path, Permissions::from_mode(0o600)).map_err(
-                |source| {
-                    AppError::new(AppErrorKind::BackupFailed, "设置删除备份权限失败。")
-                        .with_source(source)
-                },
-            )?;
-            let manifest = BackupManifest {
-                operation_id: &operation_id,
-                created_at_ms: self.clock.now_ms(),
-                status: BackupManifestStatus::Prepared,
-                targets: vec![BackupManifestTarget {
-                    platform: plan.platform.as_str().to_owned(),
-                    target_path_hash: target_path_hash.clone(),
-                    backup_id: Some(backup_id.clone()),
-                    backup_file_name: backup_path
-                        .file_name()
-                        .map(|value| value.to_string_lossy().into_owned()),
-                    original_revision: Some(plan.expected_revision.0.clone()),
-                }],
-            };
-            write_manifest(&operation_backup_root, &manifest).map_err(|source| {
-                AppError::new(AppErrorKind::BackupFailed, "保存删除恢复信息失败。")
-                    .with_source(source)
-            })?;
-            self.fault_injector
-                .check(
-                    TransactionStage::BeforeDeletePreparedMetadata,
-                    plan.platform,
-                )
-                .map_err(|source| {
-                    AppError::new(AppErrorKind::BackupFailed, "保存删除恢复索引失败。")
-                        .with_source(source)
-                })?;
-            self.database
-                .record_backup(BackupRecord {
-                    id: &backup_id,
-                    operation_id: &operation_id,
-                    platform: plan.platform,
-                    target_path_hash: &target_path_hash,
-                    backup_file_name: backup_path
-                        .file_name()
-                        .and_then(|value| value.to_str())
-                        .unwrap_or("backup.bin"),
-                    content_hash: &hash_bytes(&original_bytes),
-                    created_at_ms: self.clock.now_ms(),
-                    is_manual_recovery_required: true,
-                })
-                .map_err(|source| {
-                    AppError::new(AppErrorKind::BackupFailed, "保存删除恢复索引失败。")
-                        .with_source(source)
-                })?;
-            Ok::<(), AppError>(())
-        })();
-        if let Err(error) = prepared_result {
-            self.cleanup_prepared_delete(&operation_id, &operation_backup_root);
-            return Err(error.with_recovery(RecoveryAction::RecreatePreview));
-        }
-
-        if let Err(error) = self.delete_preflight(&plan) {
-            self.cleanup_prepared_delete(&operation_id, &operation_backup_root);
-            return Err(error);
-        }
-        if let Err(error) = self
-            .fault_injector
+        self.delete_preflight(&plan)?;
+        self.fault_injector
             .check(TransactionStage::BeforeDelete, plan.platform)
-        {
-            self.cleanup_prepared_delete(&operation_id, &operation_backup_root);
-            return Err(error.with_recovery(RecoveryAction::RecreatePreview));
-        }
+            .map_err(|error| error.with_recovery(RecoveryAction::RecreatePreview))?;
+        let target = self.delete_preflight(&plan)?;
 
-        let remove_result = std::fs::remove_file(&plan.target).map_err(|source| {
+        std::fs::remove_file(&target).map_err(|source| {
             if source.kind() == std::io::ErrorKind::PermissionDenied {
                 AppError::new(
                     AppErrorKind::PermissionDenied,
@@ -316,34 +227,17 @@ impl BatchTransactionCoordinator {
                     .with_recovery(RecoveryAction::RecreatePreview)
                     .with_source(source)
             }
-        });
-        if let Err(primary_error) = remove_result {
-            if target_still_matches(&plan.target, &original_bytes) {
-                self.cleanup_prepared_delete(&operation_id, &operation_backup_root);
-                return Err(primary_error);
-            }
-            return self.rollback_delete_or_return(
-                primary_error,
-                &plan,
-                &original_bytes,
-                &operation_id,
-            );
-        }
+        })?;
 
-        let mutation_result = self
+        let verification_result = self
             .fault_injector
             .check(TransactionStage::AfterDelete, plan.platform)
-            .and_then(|()| {
-                sync_parent_directory(&plan.target).map_err(|source| {
-                    AppError::new(AppErrorKind::VerificationFailed, "删除后同步父目录失败。")
-                        .with_source(source)
-                })
-            })
+            .and_then(|()| sync_parent_directory(&target))
             .and_then(|()| {
                 self.fault_injector
                     .check(TransactionStage::BeforeDeleteVerification, plan.platform)
             })
-            .and_then(|()| match std::fs::symlink_metadata(&plan.target) {
+            .and_then(|()| match std::fs::symlink_metadata(&target) {
                 Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Ok(_) => Err(AppError::new(
                     AppErrorKind::VerificationFailed,
@@ -355,84 +249,14 @@ impl BatchTransactionCoordinator {
                 )
                 .with_source(source)),
             });
-        if let Err(primary_error) = mutation_result {
-            return self.rollback_delete_or_return(
-                primary_error,
-                &plan,
-                &original_bytes,
-                &operation_id,
-            );
+        if let Err(error) = verification_result {
+            return Err(AppError::new(
+                AppErrorKind::VerificationFailed,
+                "删除结果未能确认，请刷新列表核实。",
+            )
+            .with_recovery(RecoveryAction::Refresh)
+            .with_source(error));
         }
-
-        let mut warnings = Vec::new();
-        let committed_manifest = BackupManifest {
-            operation_id: &operation_id,
-            created_at_ms: self.clock.now_ms(),
-            status: BackupManifestStatus::Committed,
-            targets: vec![BackupManifestTarget {
-                platform: plan.platform.as_str().to_owned(),
-                target_path_hash: target_path_hash.clone(),
-                backup_id: Some(backup_id.clone()),
-                backup_file_name: backup_path
-                    .file_name()
-                    .map(|value| value.to_string_lossy().into_owned()),
-                original_revision: Some(plan.expected_revision.0.clone()),
-            }],
-        };
-        let manifest_finalized = self
-            .fault_injector
-            .check(TransactionStage::FinalizeDeleteManifest, plan.platform)
-            .and_then(|()| write_manifest(&operation_backup_root, &committed_manifest))
-            .is_ok();
-        if !manifest_finalized {
-            warnings.push(DeleteAgentWarning::RecoveryMetadataIncomplete);
-            warn!(
-                operation_id = %operation_id,
-                platform = %plan.platform,
-                source_id = %plan.source_id.0,
-                path_label = %path_label,
-                "delete recovery manifest finalization failed"
-            );
-        }
-
-        let metadata_finalized = manifest_finalized
-            && self
-                .fault_injector
-                .check(TransactionStage::FinalizeDeleteMetadata, plan.platform)
-                .and_then(|()| {
-                    self.database
-                        .set_backup_operation_manual_recovery(&operation_id, false)
-                })
-                .is_ok();
-        if manifest_finalized && !metadata_finalized {
-            warnings.push(DeleteAgentWarning::RecoveryMetadataIncomplete);
-            warn!(
-                operation_id = %operation_id,
-                platform = %plan.platform,
-                source_id = %plan.source_id.0,
-                path_label = %path_label,
-                "delete recovery index finalization failed"
-            );
-        }
-
-        if metadata_finalized
-            && self
-                .fault_injector
-                .check(TransactionStage::DeleteRetention, plan.platform)
-                .and_then(|()| self.prune_old_backups_result())
-                .is_err()
-        {
-            warnings.push(DeleteAgentWarning::BackupRetentionCleanupFailed);
-            warn!(
-                operation_id = %operation_id,
-                platform = %plan.platform,
-                source_id = %plan.source_id.0,
-                path_label = %path_label,
-                "delete backup retention cleanup failed"
-            );
-        }
-        warnings.sort_by_key(|warning| warning.sort_key());
-        warnings.dedup();
 
         tracing::info!(
             operation_id = %operation_id,
@@ -444,20 +268,17 @@ impl BatchTransactionCoordinator {
             "native agent source deleted"
         );
         Ok(DeleteAgentResult {
-            operation_id: operation_id.clone(),
+            operation_id,
             source_id: plan.source_id,
             platform: plan.platform,
             target_path_label: path_label,
-            backup_id,
-            recovery_id: operation_id,
-            warnings,
         })
     }
 
     fn delete_preflight(
         &self,
         plan: &crate::infrastructure::delete_plan_store::StoredDeletePlan,
-    ) -> Result<(PathBuf, Vec<u8>), AppError> {
+    ) -> Result<PathBuf, AppError> {
         let current_root = self.paths.root_path(plan.platform)?;
         if current_root != plan.root {
             return Err(AppError::new(
@@ -476,74 +297,7 @@ impl BatchTransactionCoordinator {
             )
             .with_recovery(RecoveryAction::Refresh));
         }
-        Ok((resolved, bytes))
-    }
-
-    fn rollback_delete_or_return(
-        &self,
-        mut primary_error: AppError,
-        plan: &crate::infrastructure::delete_plan_store::StoredDeletePlan,
-        original_bytes: &[u8],
-        operation_id: &str,
-    ) -> Result<DeleteAgentResult, AppError> {
-        let rollback_result = self
-            .fault_injector
-            .check(TransactionStage::DeleteRollback, plan.platform)
-            .and_then(|()| ensure_safe_file_parent(&plan.root, &plan.target))
-            .and_then(|()| write_atomic(&plan.target, original_bytes))
-            .and_then(|()| {
-                let restored = std::fs::read(&plan.target).map_err(|source| {
-                    AppError::new(AppErrorKind::RollbackFailed, "无法验证恢复后的原文件。")
-                        .with_source(source)
-                })?;
-                if content_revision(&restored) != plan.expected_revision {
-                    return Err(AppError::new(
-                        AppErrorKind::RollbackFailed,
-                        "恢复后的原文件校验失败。",
-                    ));
-                }
-                Ok(())
-            });
-        if let Err(rollback_error) = rollback_result {
-            error!(
-                operation_id = %operation_id,
-                platform = %plan.platform,
-                source_id = %plan.source_id.0,
-                error_code = rollback_error.code(),
-                "native agent delete rollback failed"
-            );
-            return Err(AppError::new(
-                AppErrorKind::RollbackFailed,
-                "删除失败且无法自动恢复原文件，请查看本次备份。",
-            )
-            .with_recovery(RecoveryAction::RevealRecoveryDirectory {
-                recovery_id: operation_id.to_owned(),
-            })
-            .with_source(primary_error));
-        }
-        self.cleanup_prepared_delete(operation_id, &self.backups_root.join(operation_id));
-        primary_error.message = format!("{} 原文件已从备份恢复。", primary_error.message);
-        primary_error.recovery = Some(RecoveryAction::RecreatePreview);
-        Err(primary_error)
-    }
-
-    fn cleanup_prepared_delete(&self, operation_id: &str, operation_backup_root: &Path) {
-        if let Err(error) = self.database.delete_backup_operation(operation_id) {
-            warn!(
-                operation_id = %operation_id,
-                error_code = error.code(),
-                "prepared delete backup index cleanup failed"
-            );
-        }
-        if let Err(source) = std::fs::remove_dir_all(operation_backup_root) {
-            if source.kind() != std::io::ErrorKind::NotFound {
-                warn!(
-                    operation_id = %operation_id,
-                    error_kind = ?source.kind(),
-                    "prepared delete backup directory cleanup failed"
-                );
-            }
-        }
+        Ok(resolved)
     }
 
     fn preflight(&self, targets: &[StoredTargetPlan]) -> Result<(), AppError> {
@@ -974,16 +728,6 @@ fn map_delete_read_error(source: std::io::Error) -> AppError {
     }
 }
 
-fn target_still_matches(path: &Path, expected: &[u8]) -> bool {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return false;
-    }
-    std::fs::read(path).is_ok_and(|bytes| bytes == expected)
-}
-
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -1071,7 +815,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            agents::{AgentPlatform, DeleteAgentWarning, SourceId, SourceRevision},
+            agents::{AgentPlatform, SourceId, SourceRevision},
             templates::TemplatePackage,
         },
         error::RecoveryAction,
@@ -1138,10 +882,7 @@ mod tests {
         fn check(&self, stage: TransactionStage, platform: AgentPlatform) -> Result<(), AppError> {
             if self.failures.contains(&(stage, platform)) {
                 let kind = match stage {
-                    TransactionStage::Rollback | TransactionStage::DeleteRollback => {
-                        AppErrorKind::RollbackFailed
-                    }
-                    TransactionStage::BeforeDeletePreparedMetadata => AppErrorKind::BackupFailed,
+                    TransactionStage::Rollback => AppErrorKind::RollbackFailed,
                     TransactionStage::BeforeDelete => AppErrorKind::DeleteFailed,
                     _ => AppErrorKind::VerificationFailed,
                 };
@@ -1252,64 +993,35 @@ mod tests {
         )
     }
 
-    #[test]
-    fn delete_commit_creates_recoverable_backup_before_removing_the_file() {
-        let temporary = tempdir().expect("temporary directory creates");
-        let coordinator = coordinator(&temporary);
-        let (plan, target, bytes) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
-
-        let result = coordinator
-            .commit_delete(plan)
-            .expect("delete transaction commits");
-
-        assert!(!target.exists());
-        assert!(result.warnings.is_empty());
-        let recovery_path = coordinator
-            .recovery_path(&result.recovery_id)
-            .expect("recovery directory resolves");
-        let manifest: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(recovery_path.join("manifest.json")).expect("committed manifest reads"),
-        )
-        .expect("committed manifest parses");
-        assert_eq!(manifest["status"], "committed");
-        let backup_entry = std::fs::read_dir(&recovery_path)
-            .expect("recovery directory reads")
-            .filter_map(Result::ok)
-            .find(|entry| entry.file_name() != "manifest.json")
-            .expect("delete backup file exists");
-        assert_eq!(
-            std::fs::read(backup_entry.path()).expect("delete backup reads"),
-            bytes
+    fn assert_no_delete_backup_artifacts(coordinator: &BatchTransactionCoordinator) {
+        assert!(
+            !coordinator.backups_root.exists(),
+            "permanent delete must not create a recovery directory"
         );
-        assert_eq!(
-            std::fs::metadata(backup_entry.path())
-                .expect("delete backup metadata reads")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
+        assert!(
+            coordinator
+                .database
+                .backup_operation_ids()
+                .expect("backup index reads")
+                .is_empty(),
+            "permanent delete must not create a backup index record"
         );
     }
 
     #[test]
-    fn delete_preparation_failure_keeps_the_original_file_unchanged() {
+    fn delete_commit_permanently_removes_the_file_without_backup_artifacts() {
         let temporary = tempdir().expect("temporary directory creates");
-        let coordinator =
-            coordinator(&temporary).with_fault_injector(Arc::new(TestFaultInjector::new([(
-                TransactionStage::BeforeDeletePreparedMetadata,
-                AgentPlatform::Codex,
-            )])));
-        let (plan, target, bytes) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
+        let coordinator = coordinator(&temporary);
+        let (plan, target, _) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
 
-        let error = coordinator
+        let result = coordinator
             .commit_delete(plan)
-            .expect_err("prepared metadata failure blocks delete");
+            .expect("permanent delete transaction commits");
 
-        assert_eq!(error.kind, AppErrorKind::BackupFailed);
-        assert_eq!(
-            std::fs::read(target).expect("original target remains readable"),
-            bytes
-        );
+        assert!(!target.exists());
+        assert_eq!(result.platform, AgentPlatform::Codex);
+        assert_eq!(result.target_path_label, "~/.codex/agents/delete-me.toml");
+        assert_no_delete_backup_artifacts(&coordinator);
     }
 
     #[test]
@@ -1330,181 +1042,29 @@ mod tests {
             std::fs::read(target).expect("original target remains readable"),
             bytes
         );
+        assert_no_delete_backup_artifacts(&coordinator);
     }
 
     #[test]
-    fn delete_verification_failure_restores_the_original_file() {
+    fn delete_verification_failure_reports_uncertain_outcome_without_rollback() {
         let temporary = tempdir().expect("temporary directory creates");
         let coordinator = coordinator(&temporary).with_fault_injector(Arc::new(
             TestFaultInjector::new([(TransactionStage::AfterDelete, AgentPlatform::Codex)]),
         ));
-        let (plan, target, bytes) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
-
-        let error = coordinator
-            .commit_delete(plan)
-            .expect_err("post-delete failure rolls back");
-
-        assert_eq!(error.kind, AppErrorKind::VerificationFailed);
-        assert_eq!(error.recovery, Some(RecoveryAction::RecreatePreview));
-        assert_eq!(
-            std::fs::read(target).expect("restored target remains readable"),
-            bytes
-        );
-        let backups_root = temporary.path().join("backups");
-        assert!(
-            !backups_root.exists()
-                || std::fs::read_dir(backups_root)
-                    .expect("backup root reads")
-                    .next()
-                    .is_none(),
-            "successful rollback cleans prepared recovery state"
-        );
-    }
-
-    #[test]
-    fn delete_rollback_failure_retains_manual_recovery_directory() {
-        let temporary = tempdir().expect("temporary directory creates");
-        let coordinator =
-            coordinator(&temporary).with_fault_injector(Arc::new(TestFaultInjector::new([
-                (TransactionStage::AfterDelete, AgentPlatform::Codex),
-                (TransactionStage::DeleteRollback, AgentPlatform::Codex),
-            ])));
         let (plan, target, _) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
 
         let error = coordinator
             .commit_delete(plan)
-            .expect_err("rollback failure requires manual recovery");
+            .expect_err("post-delete verification failure is returned");
 
-        assert_eq!(error.kind, AppErrorKind::RollbackFailed);
-        assert!(!target.exists());
-        let recovery_id = match error.recovery.as_ref() {
-            Some(RecoveryAction::RevealRecoveryDirectory { recovery_id }) => recovery_id,
-            other => panic!("unexpected recovery action: {other:?}"),
-        };
-        let recovery_path = coordinator
-            .recovery_path(recovery_id)
-            .expect("manual recovery directory resolves");
-        let manifest: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(recovery_path.join("manifest.json")).expect("prepared manifest reads"),
-        )
-        .expect("prepared manifest parses");
-        assert_eq!(manifest["status"], "prepared");
-        assert!(!coordinator
-            .database
-            .prunable_backup_operation_ids(0)
-            .expect("retention query succeeds")
-            .contains(recovery_id));
-    }
-
-    #[test]
-    fn delete_post_commit_failures_return_stable_warnings_without_restoring() {
-        let manifest_temporary = tempdir().expect("temporary directory creates");
-        let manifest_coordinator = coordinator(&manifest_temporary).with_fault_injector(Arc::new(
-            TestFaultInjector::new([(
-                TransactionStage::FinalizeDeleteManifest,
-                AgentPlatform::Codex,
-            )]),
-        ));
-        let (manifest_plan, manifest_target, _) =
-            stored_delete_plan(&manifest_coordinator, AgentPlatform::Codex);
-        let manifest_result = manifest_coordinator
-            .commit_delete(manifest_plan)
-            .expect("manifest finalization failure stays successful");
-        assert!(!manifest_target.exists());
-        assert_eq!(
-            manifest_result.warnings,
-            vec![DeleteAgentWarning::RecoveryMetadataIncomplete]
+        assert_eq!(error.kind, AppErrorKind::VerificationFailed);
+        assert_eq!(error.recovery, Some(RecoveryAction::Refresh));
+        assert_eq!(error.message, "删除结果未能确认，请刷新列表核实。");
+        assert!(
+            !target.exists(),
+            "a permanent delete does not recreate the file after a post-remove error"
         );
-        assert!(!manifest_coordinator
-            .database
-            .prunable_backup_operation_ids(0)
-            .expect("manual recovery record remains protected")
-            .contains(&manifest_result.operation_id));
-
-        let metadata_temporary = tempdir().expect("temporary directory creates");
-        let metadata_coordinator = coordinator(&metadata_temporary).with_fault_injector(Arc::new(
-            TestFaultInjector::new([(
-                TransactionStage::FinalizeDeleteMetadata,
-                AgentPlatform::Codex,
-            )]),
-        ));
-        let (metadata_plan, metadata_target, _) =
-            stored_delete_plan(&metadata_coordinator, AgentPlatform::Codex);
-        let metadata_result = metadata_coordinator
-            .commit_delete(metadata_plan)
-            .expect("metadata finalization failure stays successful");
-        assert!(!metadata_target.exists());
-        assert_eq!(
-            metadata_result.warnings,
-            vec![DeleteAgentWarning::RecoveryMetadataIncomplete]
-        );
-        assert!(!metadata_coordinator
-            .database
-            .prunable_backup_operation_ids(0)
-            .expect("manual recovery record remains protected")
-            .contains(&metadata_result.operation_id));
-
-        let retention_temporary = tempdir().expect("temporary directory creates");
-        let retention_coordinator =
-            coordinator(&retention_temporary).with_fault_injector(Arc::new(
-                TestFaultInjector::new([(TransactionStage::DeleteRetention, AgentPlatform::Codex)]),
-            ));
-        let (retention_plan, retention_target, _) =
-            stored_delete_plan(&retention_coordinator, AgentPlatform::Codex);
-        let retention_result = retention_coordinator
-            .commit_delete(retention_plan)
-            .expect("retention cleanup failure stays successful");
-        assert!(!retention_target.exists());
-        assert_eq!(
-            retention_result.warnings,
-            vec![DeleteAgentWarning::BackupRetentionCleanupFailed]
-        );
-    }
-
-    #[test]
-    fn prepared_delete_recovery_survives_database_reopen_after_post_remove_failure() {
-        let temporary = tempdir().expect("temporary directory creates");
-        let database_path = temporary.path().join("metadata.sqlite3");
-        let database = Arc::new(Database::open(&database_path).expect("database opens"));
-        let coordinator = coordinator_with_database(&temporary, database.clone())
-            .with_fault_injector(Arc::new(TestFaultInjector::new([(
-                TransactionStage::FinalizeDeleteManifest,
-                AgentPlatform::Codex,
-            )])));
-        let (plan, target, bytes) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
-
-        let result = coordinator
-            .commit_delete(plan)
-            .expect("verified delete remains successful");
-        assert!(!target.exists());
-        assert_eq!(
-            result.warnings,
-            vec![DeleteAgentWarning::RecoveryMetadataIncomplete]
-        );
-        let recovery_path = coordinator
-            .recovery_path(&result.recovery_id)
-            .expect("prepared recovery directory resolves");
-        drop(coordinator);
-        drop(database);
-
-        let reopened = Database::open(&database_path).expect("database reopens");
-        assert!(!reopened
-            .prunable_backup_operation_ids(0)
-            .expect("manual recovery query succeeds")
-            .contains(&result.operation_id));
-        let manifest: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(recovery_path.join("manifest.json"))
-                .expect("prepared manifest remains readable"),
-        )
-        .expect("prepared manifest parses");
-        assert_eq!(manifest["status"], "prepared");
-        assert!(std::fs::read_dir(&recovery_path)
-            .expect("recovery directory reads")
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry.file_name() != "manifest.json"
-                    && std::fs::read(entry.path()).is_ok_and(|value| value == bytes)
-            }));
+        assert_no_delete_backup_artifacts(&coordinator);
     }
 
     #[test]
