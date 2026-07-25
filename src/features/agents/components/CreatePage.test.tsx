@@ -82,7 +82,8 @@ function templatePackage(
 }
 
 // The backend returns summaries alphabetically by id. The page pins the
-// architecture mapper first and the blank starter immediately after it.
+// architecture mapper first, preserves the other relative order, and moves
+// the blank starter last.
 const summaries = [
   summary("browser_debugger", "浏览器调试员", "在浏览器中复现并调试 UI 问题。"),
   summary("code_mapper", "代码库架构梳理专家", "只读梳理代码结构与调用路径。"),
@@ -201,7 +202,7 @@ afterEach(() => {
 });
 
 describe("CreatePage", () => {
-  it("pins the architecture mapper first and loads its full Codex draft", async () => {
+  it("pins the architecture mapper first, places custom last, and loads the full default Codex draft", async () => {
     ipcMocks.listTemplates.mockResolvedValue(summaries);
     ipcMocks.getTemplate.mockResolvedValue(codeMapperPackage);
 
@@ -211,12 +212,12 @@ describe("CreatePage", () => {
     const chips = within(group).getAllByRole("button");
     expect(chips.map((chip) => chip.textContent)).toEqual([
       "代码库架构梳理专家",
-      "自定义",
       "浏览器调试员",
       "文档研究员",
       "PR 探索者",
       "代码评审员",
       "UI 修复师",
+      "自定义",
     ]);
     expect(chips[0]).toHaveAttribute("aria-pressed", "true");
     expect(ipcMocks.getTemplate).toHaveBeenCalledWith("code_mapper");
@@ -296,7 +297,7 @@ describe("CreatePage", () => {
     expect(screen.queryByDisplayValue("my-agent")).not.toBeInTheDocument();
   });
 
-  it("keeps the blank custom template selectable after the default", async () => {
+  it("keeps the last blank custom template selectable", async () => {
     const user = userEvent.setup();
     ipcMocks.listTemplates.mockResolvedValue(summaries);
     ipcMocks.getTemplate

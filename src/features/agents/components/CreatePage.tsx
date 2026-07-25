@@ -14,7 +14,7 @@ import {
 import { createDraftFromTemplate } from "../types/editorState";
 import { AgentWorkflow } from "./AgentWorkflow";
 
-/** Default builtin template and the blank fallback pinned after it. */
+/** Default builtin template; the blank starter is always displayed last. */
 const DEFAULT_TEMPLATE_ID = "code_mapper";
 const CUSTOM_BLANK_TEMPLATE_ID = "custom-blank";
 
@@ -87,19 +87,19 @@ function TemplateDrivenCreate(
   const templates = useTemplates();
   const template = useTemplate(selectedId);
 
-  // The backend lists templates alphabetically by id. The architecture mapper
-  // is the useful default, with the blank starter kept immediately after it.
+  // Pin the default template first, preserve the backend order for every
+  // other ready-to-use template, and keep the blank starter last.
   const orderedTemplates = useMemo(() => {
     if (!templates.data) {
       return null;
     }
     return [
       ...templates.data.filter((item) => item.id === DEFAULT_TEMPLATE_ID),
-      ...templates.data.filter((item) => item.id === CUSTOM_BLANK_TEMPLATE_ID),
       ...templates.data.filter((item) =>
         item.id !== DEFAULT_TEMPLATE_ID &&
         item.id !== CUSTOM_BLANK_TEMPLATE_ID
       ),
+      ...templates.data.filter((item) => item.id === CUSTOM_BLANK_TEMPLATE_ID),
     ];
   }, [templates.data]);
 
