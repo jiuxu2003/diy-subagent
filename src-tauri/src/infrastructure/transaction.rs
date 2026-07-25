@@ -15,7 +15,7 @@ use crate::{
     domain::{
         agents::{
             AgentPlatform, BatchCommitResult, BatchCommitTargetResult, CommitTargetStatus,
-            ConflictAction,
+            ConflictAction, DeleteAgentResult,
         },
         ports::Clock,
     },
@@ -23,8 +23,8 @@ use crate::{
     infrastructure::{
         database::{BackupRecord, Database},
         filesystem::{
-            content_revision, ensure_safe_root, hash_bytes, hash_path, safe_path_label,
-            sync_parent_directory, write_atomic,
+            content_revision, ensure_safe_root, hash_bytes, hash_path,
+            resolve_existing_regular_file, safe_path_label, sync_parent_directory, write_atomic,
         },
         paths::PlatformPathResolver,
         write_plan_store::{StoredTargetPlan, StoredWritePlan},
@@ -41,6 +41,9 @@ enum TransactionStage {
     AfterWrite,
     BeforeVerification,
     Rollback,
+    BeforeDelete,
+    AfterDelete,
+    BeforeDeleteVerification,
 }
 
 trait TransactionFaultInjector: Send + Sync {
@@ -79,7 +82,15 @@ struct AppliedTarget {
 struct BackupManifest<'a> {
     operation_id: &'a str,
     created_at_ms: i64,
+    status: BackupManifestStatus,
     targets: Vec<BackupManifestTarget>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum BackupManifestStatus {
+    Prepared,
+    Committed,
 }
 
 #[derive(Debug, Serialize)]
@@ -188,6 +199,105 @@ impl BatchTransactionCoordinator {
             targets,
             requires_manual_recovery: false,
         })
+    }
+
+    pub fn commit_delete(
+        &self,
+        plan: crate::infrastructure::delete_plan_store::StoredDeletePlan,
+    ) -> Result<DeleteAgentResult, AppError> {
+        let operation_id = Uuid::new_v4().to_string();
+        let path_label = safe_path_label(&plan.target, self.paths.home_dir());
+
+        self.delete_preflight(&plan)?;
+        self.fault_injector
+            .check(TransactionStage::BeforeDelete, plan.platform)
+            .map_err(|error| error.with_recovery(RecoveryAction::RecreatePreview))?;
+        let target = self.delete_preflight(&plan)?;
+
+        std::fs::remove_file(&target).map_err(|source| {
+            if source.kind() == std::io::ErrorKind::PermissionDenied {
+                AppError::new(
+                    AppErrorKind::PermissionDenied,
+                    "没有权限删除原生 Agent 文件。",
+                )
+                .with_recovery(RecoveryAction::RecreatePreview)
+                .with_source(source)
+            } else {
+                AppError::new(AppErrorKind::DeleteFailed, "删除原生 Agent 文件失败。")
+                    .with_recovery(RecoveryAction::RecreatePreview)
+                    .with_source(source)
+            }
+        })?;
+
+        let verification_result = self
+            .fault_injector
+            .check(TransactionStage::AfterDelete, plan.platform)
+            .and_then(|()| sync_parent_directory(&target))
+            .and_then(|()| {
+                self.fault_injector
+                    .check(TransactionStage::BeforeDeleteVerification, plan.platform)
+            })
+            .and_then(|()| match std::fs::symlink_metadata(&target) {
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Ok(_) => Err(AppError::new(
+                    AppErrorKind::VerificationFailed,
+                    "删除后仍检测到目标文件。",
+                )),
+                Err(source) => Err(AppError::new(
+                    AppErrorKind::VerificationFailed,
+                    "删除后无法验证目标文件状态。",
+                )
+                .with_source(source)),
+            });
+        if let Err(error) = verification_result {
+            return Err(AppError::new(
+                AppErrorKind::VerificationFailed,
+                "删除结果未能确认，请刷新列表核实。",
+            )
+            .with_recovery(RecoveryAction::Refresh)
+            .with_source(error));
+        }
+
+        tracing::info!(
+            operation_id = %operation_id,
+            operation = "delete_agent",
+            platform = %plan.platform,
+            source_id = %plan.source_id.0,
+            path_label = %path_label,
+            outcome = "verified",
+            "native agent source deleted"
+        );
+        Ok(DeleteAgentResult {
+            operation_id,
+            source_id: plan.source_id,
+            platform: plan.platform,
+            target_path_label: path_label,
+        })
+    }
+
+    fn delete_preflight(
+        &self,
+        plan: &crate::infrastructure::delete_plan_store::StoredDeletePlan,
+    ) -> Result<PathBuf, AppError> {
+        let current_root = self.paths.root_path(plan.platform)?;
+        if current_root != plan.root {
+            return Err(AppError::new(
+                AppErrorKind::PreviewInvalid,
+                "平台目录设置在删除预览后发生变化，请重新检查。",
+            )
+            .with_recovery(RecoveryAction::RecreatePreview));
+        }
+        let resolved = resolve_existing_regular_file(&plan.root, &plan.target)
+            .map_err(map_delete_path_error)?;
+        let bytes = std::fs::read(&resolved).map_err(map_delete_read_error)?;
+        if content_revision(&bytes) != plan.expected_revision {
+            return Err(AppError::new(
+                AppErrorKind::SourceChanged,
+                "原生 Agent 文件在确认删除前发生变化，请刷新列表。",
+            )
+            .with_recovery(RecoveryAction::Refresh));
+        }
+        Ok(resolved)
     }
 
     fn preflight(&self, targets: &[StoredTargetPlan]) -> Result<(), AppError> {
@@ -429,7 +539,12 @@ impl BatchTransactionCoordinator {
         applied: &[AppliedTarget],
         is_manual_recovery_required: bool,
     ) {
-        match self.build_manifest(operation_id, applied) {
+        let status = if is_manual_recovery_required {
+            BackupManifestStatus::Prepared
+        } else {
+            BackupManifestStatus::Committed
+        };
+        match self.build_manifest(operation_id, applied, status) {
             Ok(manifest) => {
                 if let Err(error) = write_manifest(operation_backup_root, &manifest) {
                     warn!(
@@ -491,39 +606,52 @@ impl BatchTransactionCoordinator {
     }
 
     fn prune_old_backups(&self) {
-        let operation_ids = match self
+        if let Err(error) = self.prune_old_backups_result() {
+            warn!(
+                error_code = error.code(),
+                "backup retention cleanup was incomplete"
+            );
+        }
+    }
+
+    fn prune_old_backups_result(&self) -> Result<(), AppError> {
+        let operation_ids = self
             .database
-            .prunable_backup_operation_ids(BACKUP_RETENTION_LIMIT)
-        {
-            Ok(operation_ids) => operation_ids,
-            Err(error) => {
-                warn!(
-                    error_code = error.code(),
-                    "backup retention query failed; no backups were removed"
-                );
-                return;
-            }
-        };
+            .prunable_backup_operation_ids(BACKUP_RETENTION_LIMIT)?;
+        let mut first_error = None;
 
         for operation_id in operation_ids {
             if Uuid::parse_str(&operation_id).is_err() {
-                warn!("invalid backup operation id was retained for manual inspection");
+                if first_error.is_none() {
+                    first_error = Some(AppError::new(
+                        AppErrorKind::BackupFailed,
+                        "备份保留索引包含无效的操作标识。",
+                    ));
+                }
                 continue;
             }
             let operation_root = self.backups_root.join(&operation_id);
-            let remove_result = std::fs::remove_dir_all(&operation_root);
-            if let Err(source) = remove_result {
+            if let Err(source) = std::fs::remove_dir_all(&operation_root) {
                 if source.kind() != std::io::ErrorKind::NotFound {
-                    warn!("expired backup directory could not be removed");
+                    if first_error.is_none() {
+                        first_error = Some(
+                            AppError::new(AppErrorKind::BackupFailed, "清理旧备份目录失败。")
+                                .with_source(source),
+                        );
+                    }
                     continue;
                 }
             }
             if let Err(error) = self.database.delete_backup_operation(&operation_id) {
-                warn!(
-                    error_code = error.code(),
-                    "expired backup files were removed but their index cleanup failed"
-                );
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
             }
+        }
+
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
@@ -531,6 +659,7 @@ impl BatchTransactionCoordinator {
         &self,
         operation_id: &'operation str,
         applied: &[AppliedTarget],
+        status: BackupManifestStatus,
     ) -> Result<BackupManifest<'operation>, AppError> {
         let targets = applied
             .iter()
@@ -555,8 +684,47 @@ impl BatchTransactionCoordinator {
         Ok(BackupManifest {
             operation_id,
             created_at_ms: self.clock.now_ms(),
+            status,
             targets,
         })
+    }
+}
+
+fn map_delete_path_error(mut error: AppError) -> AppError {
+    match error.kind {
+        AppErrorKind::PathMissing => {
+            error.kind = AppErrorKind::SourceChanged;
+            error.message = "原生 Agent 文件已移动或删除，请刷新列表。".to_owned();
+            error.recovery = Some(RecoveryAction::Refresh);
+        }
+        AppErrorKind::PermissionDenied => {
+            error.recovery = Some(RecoveryAction::RecreatePreview);
+        }
+        AppErrorKind::UnsafePath => {
+            error.recovery = Some(RecoveryAction::Refresh);
+        }
+        _ => {}
+    }
+    error
+}
+
+fn map_delete_read_error(source: std::io::Error) -> AppError {
+    match source.kind() {
+        std::io::ErrorKind::NotFound => AppError::new(
+            AppErrorKind::SourceChanged,
+            "原生 Agent 文件已移动或删除，请刷新列表。",
+        )
+        .with_recovery(RecoveryAction::Refresh)
+        .with_source(source),
+        std::io::ErrorKind::PermissionDenied => AppError::new(
+            AppErrorKind::PermissionDenied,
+            "没有权限读取待删除的原生 Agent 文件。",
+        )
+        .with_recovery(RecoveryAction::RecreatePreview)
+        .with_source(source),
+        _ => AppError::new(AppErrorKind::DeleteFailed, "读取待删除文件失败。")
+            .with_recovery(RecoveryAction::RecreatePreview)
+            .with_source(source),
     }
 }
 
@@ -639,16 +807,55 @@ fn write_manifest(root: &Path, manifest: &BackupManifest<'_>) -> Result<(), AppE
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex as StdMutex;
+
     use tempfile::{tempdir, TempDir};
+    use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
     use crate::{
         domain::{
-            agents::{AgentPlatform, SourceRevision},
+            agents::{AgentPlatform, SourceId, SourceRevision},
             templates::TemplatePackage,
         },
         error::RecoveryAction,
+        infrastructure::delete_plan_store::StoredDeletePlan,
     };
+
+    #[derive(Clone, Default)]
+    struct LogCapture(Arc<StdMutex<Vec<u8>>>);
+
+    struct LogCaptureWriter(LogCapture);
+
+    impl std::io::Write for LogCaptureWriter {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0
+                 .0
+                .lock()
+                .expect("log capture locks")
+                .extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'writer> MakeWriter<'writer> for LogCapture {
+        type Writer = LogCaptureWriter;
+
+        fn make_writer(&'writer self) -> Self::Writer {
+            LogCaptureWriter(self.clone())
+        }
+    }
+
+    impl LogCapture {
+        fn contents(&self) -> String {
+            String::from_utf8(self.0.lock().expect("log capture locks").clone())
+                .expect("captured logs are UTF-8")
+        }
+    }
 
     #[derive(Debug)]
     struct FixedClock;
@@ -674,10 +881,10 @@ mod tests {
     impl TransactionFaultInjector for TestFaultInjector {
         fn check(&self, stage: TransactionStage, platform: AgentPlatform) -> Result<(), AppError> {
             if self.failures.contains(&(stage, platform)) {
-                let kind = if stage == TransactionStage::Rollback {
-                    AppErrorKind::RollbackFailed
-                } else {
-                    AppErrorKind::VerificationFailed
+                let kind = match stage {
+                    TransactionStage::Rollback => AppErrorKind::RollbackFailed,
+                    TransactionStage::BeforeDelete => AppErrorKind::DeleteFailed,
+                    _ => AppErrorKind::VerificationFailed,
                 };
                 return Err(AppError::new(kind, "injected transaction failure"));
             }
@@ -686,9 +893,18 @@ mod tests {
     }
 
     fn coordinator(temporary: &TempDir) -> BatchTransactionCoordinator {
+        coordinator_with_database(
+            temporary,
+            Arc::new(Database::in_memory().expect("database initializes")),
+        )
+    }
+
+    fn coordinator_with_database(
+        temporary: &TempDir,
+        database: Arc<Database>,
+    ) -> BatchTransactionCoordinator {
         let home = temporary.path().join("home");
         std::fs::create_dir_all(&home).expect("temporary home creates");
-        let database = Arc::new(Database::in_memory().expect("database initializes"));
         let clock = Arc::new(FixedClock);
         let paths = Arc::new(PlatformPathResolver::new(
             home,
@@ -749,6 +965,144 @@ mod tests {
             conflict_action,
             is_source_update: false,
         }
+    }
+
+    fn stored_delete_plan(
+        coordinator: &BatchTransactionCoordinator,
+        platform: AgentPlatform,
+    ) -> (StoredDeletePlan, PathBuf, Vec<u8>) {
+        let root = coordinator
+            .paths
+            .root_path(platform)
+            .expect("platform root resolves");
+        std::fs::create_dir_all(&root).expect("platform root creates");
+        let target = root.join(format!("delete-me.{}", platform.extension()));
+        let bytes = b"native agent content".to_vec();
+        std::fs::write(&target, &bytes).expect("delete target writes");
+        (
+            StoredDeletePlan {
+                source_id: SourceId("source-id".to_owned()),
+                platform,
+                root,
+                target: target.clone(),
+                expected_revision: content_revision(&bytes),
+                expires_at_ms: i64::MAX,
+            },
+            target,
+            bytes,
+        )
+    }
+
+    fn assert_no_delete_backup_artifacts(coordinator: &BatchTransactionCoordinator) {
+        assert!(
+            !coordinator.backups_root.exists(),
+            "permanent delete must not create a recovery directory"
+        );
+        assert!(
+            coordinator
+                .database
+                .backup_operation_ids()
+                .expect("backup index reads")
+                .is_empty(),
+            "permanent delete must not create a backup index record"
+        );
+    }
+
+    #[test]
+    fn delete_commit_permanently_removes_the_file_without_backup_artifacts() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let coordinator = coordinator(&temporary);
+        let (plan, target, _) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
+
+        let result = coordinator
+            .commit_delete(plan)
+            .expect("permanent delete transaction commits");
+
+        assert!(!target.exists());
+        assert_eq!(result.platform, AgentPlatform::Codex);
+        assert_eq!(result.target_path_label, "~/.codex/agents/delete-me.toml");
+        assert_no_delete_backup_artifacts(&coordinator);
+    }
+
+    #[test]
+    fn delete_failure_before_remove_keeps_the_original_file_unchanged() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let coordinator = coordinator(&temporary).with_fault_injector(Arc::new(
+            TestFaultInjector::new([(TransactionStage::BeforeDelete, AgentPlatform::Codex)]),
+        ));
+        let (plan, target, bytes) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
+
+        let error = coordinator
+            .commit_delete(plan)
+            .expect_err("delete failure before remove is returned");
+
+        assert_eq!(error.kind, AppErrorKind::DeleteFailed);
+        assert_eq!(error.recovery, Some(RecoveryAction::RecreatePreview));
+        assert_eq!(
+            std::fs::read(target).expect("original target remains readable"),
+            bytes
+        );
+        assert_no_delete_backup_artifacts(&coordinator);
+    }
+
+    #[test]
+    fn delete_verification_failure_reports_uncertain_outcome_without_rollback() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let coordinator = coordinator(&temporary).with_fault_injector(Arc::new(
+            TestFaultInjector::new([(TransactionStage::AfterDelete, AgentPlatform::Codex)]),
+        ));
+        let (plan, target, _) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
+
+        let error = coordinator
+            .commit_delete(plan)
+            .expect_err("post-delete verification failure is returned");
+
+        assert_eq!(error.kind, AppErrorKind::VerificationFailed);
+        assert_eq!(error.recovery, Some(RecoveryAction::Refresh));
+        assert_eq!(error.message, "删除结果未能确认，请刷新列表核实。");
+        assert!(
+            !target.exists(),
+            "a permanent delete does not recreate the file after a post-remove error"
+        );
+        assert_no_delete_backup_artifacts(&coordinator);
+    }
+
+    #[test]
+    fn delete_logs_exclude_absolute_paths_file_contents_and_secret_shaped_values() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let coordinator = coordinator(&temporary);
+        let (mut plan, target, _) = stored_delete_plan(&coordinator, AgentPlatform::Codex);
+        let secret_shaped_value = ["sk", "live", "secret", "value"].join("-");
+        let sensitive_bytes = format!(
+            r#"developerInstructions = "do not log this body"
+apiKey = "{secret_shaped_value}""#
+        )
+        .into_bytes();
+        std::fs::write(&target, &sensitive_bytes).expect("sensitive target writes");
+        plan.expected_revision = content_revision(&sensitive_bytes);
+        let absolute_path = target.to_string_lossy().into_owned();
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .without_time()
+            .with_writer(capture.clone())
+            .finish();
+
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("test tracing subscriber installs once");
+        coordinator
+            .commit_delete(plan)
+            .expect("delete transaction commits");
+        let logs = capture.contents();
+
+        assert!(logs.contains("delete_agent"));
+        assert!(logs.contains("source-id"));
+        assert!(!logs.contains(&absolute_path));
+        assert!(!logs.contains("do not log this body"));
+        assert!(!logs.contains(&secret_shaped_value));
+        assert!(!logs.contains("developerInstructions"));
+        assert!(!logs.contains("apiKey"));
     }
 
     #[test]

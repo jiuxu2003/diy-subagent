@@ -13,7 +13,8 @@
 - All external bytes, YAML/TOML/JSON values, IPC requests, and database rows are
   validated before becoming domain values.
 - Native files remain the source of truth; previews use optimistic concurrency.
-- Mutating operations follow this sequence:
+- File-writing mutations follow this sequence. Permanent deletes use the
+  dedicated delete contract below and intentionally do not create backups:
 
 ```text
 resolve safe target
@@ -88,9 +89,10 @@ cargo test --workspace --all-features
 
 ### 1. Scope / Trigger
 
-This contract applies whenever the UI creates, updates, converts, installs, or
-deletes a user-owned native agent definition. It prevents silent data loss,
-stale-preview overwrites, path injection, and unsupported cross-platform
+This contract applies whenever the UI creates, updates, converts, or installs a
+user-owned native agent definition. Permanent deletion follows the separate
+native-agent-delete contract below. This write contract prevents silent data
+loss, stale-preview overwrites, path injection, and unsupported cross-platform
 translation.
 
 ### 2. Signatures
@@ -222,6 +224,156 @@ await agentIpc.commitAgentWrite({
 
 The backend owns rendering, path resolution, conflict detection, backup,
 atomic write, and read-back verification.
+
+---
+
+## Scenario: Preview and Commit a Native Agent Delete
+
+### 1. Scope / Trigger
+
+Apply this contract when permanently deleting one discovered native agent source.
+A delete is a user-owned file mutation, so it requires backend-owned path
+resolution, optimistic concurrency, an explicit confirmation preview, and
+post-remove durability verification. It intentionally does **not** create a
+backup, recovery directory, manifest, SQLite backup record, or retention work.
+
+### 2. Signatures
+
+```rust
+#[tauri::command]
+async fn preview_agent_delete(
+    request: PreviewAgentDeleteRequestDto,
+    state: tauri::State<'_, AppState>,
+) -> Result<DeleteAgentPreviewDto, IpcErrorDto>;
+
+#[tauri::command]
+async fn commit_agent_delete(
+    request: CommitAgentDeleteRequestDto,
+    state: tauri::State<'_, AppState>,
+) -> Result<DeleteAgentResultDto, IpcErrorDto>;
+```
+
+The preview accepts only a registered `sourceId` and its displayed
+`expectedRevision`. The commit accepts only an opaque, short-lived
+`deletePlanToken`; neither command accepts a frontend path.
+
+### 3. Contracts
+
+Preview request:
+
+| Field | Type | Constraint |
+|-------|------|------------|
+| `sourceId` | string | Must resolve through the current `SourceRegistry` |
+| `expectedRevision` | string | Must equal the registry and current file revision |
+
+Preview response:
+
+| Field | Type | Constraint |
+|-------|------|------------|
+| `token` | opaque string | Ten-minute TTL and single-use |
+| `expiresAtMs` | integer | UTC Unix milliseconds |
+| `sourceId` | string | The resolved registered source |
+| `platform` | `AgentPlatform` | The source's real platform, not the selected tab label |
+| `targetPathLabel` | string | Display-safe only; never accepted back as a path |
+| `currentRevision` | string | Revision read while creating the preview |
+
+Commit response contains only `operationId`, `sourceId`, `platform`, and
+`targetPathLabel`. It never contains a backup identifier, recovery identifier,
+or cleanup warning.
+
+The delete transaction repeats trusted root/path/revision preflight, then runs:
+
+```text
+remove_file
+-> sync parent directory
+-> symlink_metadata(target) == NotFound
+```
+
+Before `remove_file`, every safety, permission, root, path, or revision failure
+must leave the original file untouched. After a successful `remove_file`, a
+parent-sync or absence-verification failure cannot be rolled back: return
+`agent.verification_failed` with `Refresh` and the safe message “删除结果未能确认，请刷新列表核实。”. Do not claim success or that the file still exists.
+
+After verified deletion, remove the matching `SourceRegistry` entry. Cleanup of
+`imported_sources` is derived metadata: it is best-effort, logs only safe
+structured fields, and never reverses a verified disk deletion.
+
+### 4. Validation & Error Matrix
+
+| Condition | Result / Recovery |
+|-----------|-------------------|
+| Unknown or refreshed `sourceId` during preview | `resource.not_found` / `Refresh` |
+| Request, registry, or current revision mismatch | `agent.source_changed` / `Refresh` |
+| Tampered, repeated, or expired token | `agent.preview_invalid` or `agent.preview_expired` / `RecreatePreview` |
+| Platform root changed after preview | `agent.preview_invalid` / `RecreatePreview` |
+| Target missing or moved before commit | `agent.source_changed` / `Refresh` |
+| Target or ancestor path is a symlink / escapes root | `agent.unsafe_path` / `Refresh` |
+| Preview read permission failure | `agent.permission_denied` / `RecreatePreview` |
+| Commit permission or remove failure | typed error / `RecreatePreview`; original remains |
+| Parent sync or absence verification fails after removal | `agent.verification_failed` / `Refresh`; deletion result is unconfirmed |
+| Derived metadata cleanup fails after verified deletion | success response; redacted warning log only |
+
+Any commit attempt consumes the token before registry, root, path, or revision
+preflight. A failed commit can never expose a retry action that reuses the same
+token.
+
+### 5. Good / Base / Bad Cases
+
+- Good: preview one Codex source, permanently delete and verify it, remove only
+  that registry entry, and leave same-name Claude/Cursor files byte-identical.
+- Base: a registered parse-invalid or read-only-but-readable source can be
+  deleted because editability is unrelated to safe file removal.
+- Bad: accept a path from React or derive the target from `logicalName` during
+  commit; this can delete a different file than the one the user confirmed.
+- Bad: create a delete backup, manifest, SQLite backup record, recovery
+  directory, or delete-specific retention job.
+
+### 6. Tests Required
+
+- Shared sanitized JSON fixture serialized by Rust DTOs and parsed by Zod.
+- Delete plan store tests for first use, repeat use, exact TTL expiry, and a
+  tampered token that does not consume the valid plan.
+- Safe-path tests for a regular file, root escape, target symlink, ancestor
+  symlink, and missing/moved target.
+- Service tests for request/registry/current revision conflicts, root changes,
+  token consumption, parse-invalid sources, and same-name cross-platform
+  preservation.
+- Transaction tests using real temporary files and SQLite proving that delete
+  creates no backup, manifest, recovery directory, or backup record; proving
+  pre-remove errors retain the original file; and proving post-remove
+  verification errors return Refresh without rollback.
+- A write-flow regression proving install/update backup and recovery behavior
+  remains intact.
+- Logging tests asserting that absolute paths, native bytes, developer
+  instructions, secret-shaped values, and raw IPC payloads are absent.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```ts
+await invoke("delete_agent", {
+  path: source.absolutePath,
+});
+```
+
+This trusts a frontend path and has no proof that the confirmed revision is the
+one being removed.
+
+#### Correct
+
+```ts
+const preview = await appIpc.previewAgentDelete({
+  sourceId: source.sourceId,
+  expectedRevision: source.revision,
+});
+
+await appIpc.commitAgentDelete(preview.token);
+```
+
+The backend resolves the trusted source, consumes a single-use plan, repeats
+root/path/revision checks, permanently removes the file, syncs the parent, and
+verifies absence before cleaning derived metadata.
 
 ---
 

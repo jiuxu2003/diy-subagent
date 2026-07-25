@@ -8,9 +8,10 @@ use crate::{
         templates::{TemplatePackage, TemplateSummary},
     },
     dto::{
-        CodexModelListDto, CommitAgentInstallRequestDto, ImportAgentRequestDto,
-        ImportAgentResultDto, InventoryScanDto, IpcErrorDto, ListCodexModelsRequestDto,
-        NativeAgentContentDto, PlatformRequestDto, PreviewAgentInstallRequestDto,
+        CodexModelListDto, CommitAgentDeleteRequestDto, CommitAgentInstallRequestDto,
+        DeleteAgentPreviewDto, DeleteAgentResultDto, ImportAgentRequestDto, ImportAgentResultDto,
+        InventoryScanDto, IpcErrorDto, ListCodexModelsRequestDto, NativeAgentContentDto,
+        PlatformRequestDto, PreviewAgentDeleteRequestDto, PreviewAgentInstallRequestDto,
         RecoveryRequestDto, SavePersonalTemplateRequestDto, ScanInstalledAgentsRequestDto,
         SourceRequestDto, TemplateRequestDto,
     },
@@ -153,6 +154,37 @@ pub async fn import_agent_for_editing(
             .map(ImportAgentResultDto::from)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn preview_agent_delete(
+    request: PreviewAgentDeleteRequestDto,
+    state: State<'_, AppState>,
+) -> Result<DeleteAgentPreviewDto, IpcErrorDto> {
+    let service = state.agents.clone();
+    run_blocking("preview_agent_delete", move || {
+        service
+            .preview_agent_delete(&request.source_id, &request.expected_revision)
+            .map(DeleteAgentPreviewDto::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn commit_agent_delete(
+    request: CommitAgentDeleteRequestDto,
+    state: State<'_, AppState>,
+) -> Result<DeleteAgentResultDto, IpcErrorDto> {
+    let service = state.agents.clone();
+    let watcher = state.inventory_watcher.clone();
+    let result = run_blocking("commit_agent_delete", move || {
+        service
+            .commit_agent_delete(&request.delete_plan_token)
+            .map(DeleteAgentResultDto::from)
+    })
+    .await?;
+    watcher.refresh_roots();
+    Ok(result)
 }
 
 #[tauri::command]

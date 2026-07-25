@@ -2,7 +2,7 @@
   "manifest": {
     "id": "code_mapper",
     "version": "1.0.0",
-    "name": "代码地图师",
+    "name": "代码库架构梳理专家",
     "description": "只读定位前后端相关代码路径的探索者。",
     "author": "OpenAI Codex 官方文档示例",
     "source": "builtin",

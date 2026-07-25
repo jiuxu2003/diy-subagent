@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::agents::{
-        AgentDraft, AgentPlatform, InventoryGroup, NativeFormat, PlatformDirectory, SourceId,
-        SourceRevision, TargetSelection, ValidationIssue, WritePlanToken,
+        AgentDraft, AgentPlatform, DeleteAgentPreview, DeleteAgentResult, DeletePlanToken,
+        InventoryGroup, NativeFormat, PlatformDirectory, SourceId, SourceRevision, TargetSelection,
+        ValidationIssue, WritePlanToken,
     },
     error::{AppError, RecoveryAction},
     services::{ImportAgentResult, InventoryScan, ModelList, NativeAgentContent},
@@ -86,6 +87,63 @@ pub struct PreviewAgentInstallRequestDto {
 #[serde(rename_all = "camelCase")]
 pub struct CommitAgentInstallRequestDto {
     pub write_plan_token: WritePlanToken,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewAgentDeleteRequestDto {
+    pub source_id: String,
+    pub expected_revision: SourceRevision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitAgentDeleteRequestDto {
+    pub delete_plan_token: DeletePlanToken,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteAgentPreviewDto {
+    pub token: DeletePlanToken,
+    pub expires_at_ms: i64,
+    pub source_id: SourceId,
+    pub platform: AgentPlatform,
+    pub target_path_label: String,
+    pub current_revision: SourceRevision,
+}
+
+impl From<DeleteAgentPreview> for DeleteAgentPreviewDto {
+    fn from(value: DeleteAgentPreview) -> Self {
+        Self {
+            token: value.token,
+            expires_at_ms: value.expires_at_ms,
+            source_id: value.source_id,
+            platform: value.platform,
+            target_path_label: value.target_path_label,
+            current_revision: value.current_revision,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteAgentResultDto {
+    pub operation_id: String,
+    pub source_id: SourceId,
+    pub platform: AgentPlatform,
+    pub target_path_label: String,
+}
+
+impl From<DeleteAgentResult> for DeleteAgentResultDto {
+    fn from(value: DeleteAgentResult) -> Self {
+        Self {
+            operation_id: value.operation_id,
+            source_id: value.source_id,
+            platform: value.platform,
+            target_path_label: value.target_path_label,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
@@ -185,7 +243,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::domain::agents::{ClaudeOverride, DraftProvenance, PlatformOverride};
+    use crate::domain::agents::{
+        ClaudeOverride, DeleteAgentPreview, DeleteAgentResult, DeletePlanToken, DraftProvenance,
+        PlatformOverride,
+    };
 
     #[test]
     fn import_agent_result_matches_the_shared_frontend_fixture() {
@@ -259,6 +320,49 @@ mod tests {
                 "recoveryId": "operation-id"
             })
         );
+    }
+
+    #[test]
+    fn delete_agent_contract_matches_the_shared_frontend_fixture() {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fixture {
+            preview_request: PreviewAgentDeleteRequestDto,
+            commit_request: CommitAgentDeleteRequestDto,
+            preview: DeleteAgentPreviewDto,
+            result: DeleteAgentResultDto,
+        }
+
+        let fixture = Fixture {
+            preview_request: PreviewAgentDeleteRequestDto {
+                source_id: "src_0123456789abcdef01234567".to_owned(),
+                expected_revision: SourceRevision("revision-1".to_owned()),
+            },
+            commit_request: CommitAgentDeleteRequestDto {
+                delete_plan_token: DeletePlanToken("delete-plan-token".to_owned()),
+            },
+            preview: DeleteAgentPreviewDto::from(DeleteAgentPreview {
+                token: DeletePlanToken("delete-plan-token".to_owned()),
+                expires_at_ms: 1_753_000_600_000,
+                source_id: SourceId("src_0123456789abcdef01234567".to_owned()),
+                platform: AgentPlatform::Codex,
+                target_path_label: "~/.codex/agents/code_mapper.toml".to_owned(),
+                current_revision: SourceRevision("revision-1".to_owned()),
+            }),
+            result: DeleteAgentResultDto::from(DeleteAgentResult {
+                operation_id: "01234567-89ab-4cde-8fab-0123456789ab".to_owned(),
+                source_id: SourceId("src_0123456789abcdef01234567".to_owned()),
+                platform: AgentPlatform::Codex,
+                target_path_label: "~/.codex/agents/code_mapper.toml".to_owned(),
+            }),
+        };
+        let actual = serde_json::to_value(fixture).expect("delete fixture serializes");
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/delete-agent-contract.json"
+        ))
+        .expect("shared delete fixture parses");
+
+        assert_eq!(actual, expected);
     }
 
     #[test]

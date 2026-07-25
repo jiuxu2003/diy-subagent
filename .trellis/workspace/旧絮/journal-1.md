@@ -242,3 +242,40 @@ AgentDraft 收敛为 name/description/developer_instructions 并删除结构化�
 ### Next Steps
 
 - None - task complete
+
+
+## Session 7: 默认架构专家与永久删除
+
+**Date**: 2026-07-25
+**Task**: 默认架构专家与永久删除
+**Branch**: `feat/del-default`
+
+### Summary
+
+将代码库架构梳理专家固定为新增页第一项和默认项，其他内置模板保持相对顺序、自定义置尾；为当前平台单个原生智能体补齐后端 preview/token/commit 与明确确认流程，并按最终产品决定收敛为无删除备份、无法恢复的永久删除，同时保留 registry、revision、安全路径、symlink 和单次 token 校验；同步 Rust/TypeScript 合同、共享 fixture、前后端规范与可访问性测试，最终通过 ESLint、TypeScript、77 项 Vitest、3 项 Playwright、Rust fmt/Clippy 与 96 项 Rust 测试。
+
+### Main Changes
+
+- Detailed change bullets were not supplied; see the summary above.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `8aaf992` | (see git log) |
+| `6f697cc` | (see git log) |
+| `2a014c7` | (see git log) |
+| `6833436` | (see git log) |
+| `9558744` | (see git log) |
+
+### Testing
+
+- Validation was not recorded for this session.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

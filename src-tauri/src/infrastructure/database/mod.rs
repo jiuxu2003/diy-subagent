@@ -209,6 +209,37 @@ impl Database {
         Ok(values)
     }
 
+    pub fn delete_imported_source_by_path_hash(&self, path_hash: &str) -> Result<(), AppError> {
+        let connection = self.connection.lock();
+        connection
+            .execute(
+                "DELETE FROM imported_sources WHERE path_hash = ?1",
+                params![path_hash],
+            )
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "清理导入来源索引失败。").with_source(source)
+            })?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn make_imported_source_cleanup_fail(&self) -> Result<(), AppError> {
+        let connection = self.connection.lock();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER fail_imported_source_cleanup
+                 BEFORE DELETE ON imported_sources
+                 BEGIN
+                   SELECT RAISE(ABORT, 'injected imported source cleanup failure');
+                 END;",
+            )
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "注入导入来源清理故障失败。")
+                    .with_source(source)
+            })?;
+        Ok(())
+    }
+
     pub fn record_backup(&self, record: BackupRecord<'_>) -> Result<(), AppError> {
         let connection = self.connection.lock();
         connection
@@ -237,6 +268,24 @@ impl Database {
                     .with_source(source)
             })?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn backup_operation_ids(&self) -> Result<Vec<String>, AppError> {
+        let connection = self.connection.lock();
+        let mut statement = connection
+            .prepare("SELECT DISTINCT operation_id FROM backup_manifests ORDER BY operation_id")
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "准备备份索引查询失败。").with_source(source)
+            })?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "查询备份索引失败。").with_source(source)
+            })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|source| {
+            AppError::new(AppErrorKind::Database, "读取备份索引结果失败。").with_source(source)
+        })
     }
 
     pub fn prunable_backup_operation_ids(&self, retain: usize) -> Result<Vec<String>, AppError> {
@@ -309,7 +358,7 @@ impl Database {
 mod tests {
     use std::{collections::BTreeSet, path::Path};
 
-    use super::{BackupRecord, Database};
+    use super::{BackupRecord, Database, ImportedSourceRecord};
     use crate::domain::agents::AgentPlatform;
 
     #[test]
@@ -325,6 +374,31 @@ mod tests {
                 .expect("override reads"),
             Some(Path::new("/tmp/claude-agents").to_path_buf())
         );
+    }
+
+    #[test]
+    fn deletes_imported_source_metadata_by_path_hash() {
+        let database = Database::in_memory().expect("database initializes");
+        database
+            .record_import(ImportedSourceRecord {
+                id: "source-id",
+                platform: AgentPlatform::Codex,
+                path_hash: "target-hash",
+                revision: "revision",
+                adapter_contract_version: "contract",
+                snapshot_id: "snapshot",
+                imported_at_ms: 1,
+            })
+            .expect("import metadata writes");
+
+        database
+            .delete_imported_source_by_path_hash("target-hash")
+            .expect("import metadata deletes");
+
+        assert!(database
+            .imported_path_hashes()
+            .expect("import metadata reads")
+            .is_empty());
     }
 
     #[test]
