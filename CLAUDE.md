@@ -68,3 +68,19 @@ Feature-first: `features/agents` (workflow: structured editor → preview/review
 - This is a Trellis-managed project: workflow in `.trellis/workflow.md`, layer specs in `.trellis/spec/{backend,frontend,guides}/`. Read the relevant spec index before changing code in that layer. Session hooks in `.claude/settings.json` inject Trellis workflow state automatically.
 - Code comments and documentation are written in English; user-facing UI and error strings are Simplified Chinese; commit messages use conventional-commit prefixes with Chinese subjects (see git log).
 - `docs/` holds human research notes and `prompts/` holds developer↔LLM prompt logs — do not write into either directory without asking first.
+
+## Agent skills
+
+`docs/agents/` holds agent-maintained skill config — a sanctioned exception to the "ask before writing into `docs/`" rule above.
+
+### Issue tracker
+
+Issues are tracked on GitHub Issues via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-role vocabulary; label strings equal the role names. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `CONTEXT.md` at the repo root plus ADRs under `docs/adr/`. See `docs/agents/domain.md`.
