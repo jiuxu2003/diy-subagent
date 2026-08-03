@@ -1,4 +1,4 @@
-import { RefreshCw, X } from "lucide-react";
+import { ChevronRight, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
 
 import type {
@@ -235,6 +235,7 @@ export function StructuredEditor({
             hint="说明何时使用，也说明何时不要使用"
           >
             <Textarea
+              className="min-h-14 transition-[min-height] duration-200 focus:min-h-28"
               id="description"
               onChange={(event) => {
                 onDraftChange({
@@ -257,6 +258,7 @@ export function StructuredEditor({
             hint="原生字段 developer_instructions"
           >
             <Textarea
+              className="min-h-24 transition-[min-height] duration-200 focus:min-h-64"
               id="developer-instructions"
               onChange={(event) => {
                 onDraftChange({
@@ -264,7 +266,6 @@ export function StructuredEditor({
                   developerInstructions: event.currentTarget.value,
                 });
               }}
-              rows={12}
               value={draft.developerInstructions}
             />
           </FieldShell>
@@ -609,13 +610,16 @@ function CodexAdvancedFields({
 }) {
   const models = useCodexModels();
   const catalogModels = models.catalog?.models ?? [];
+  const hasExtraConfig = (value.config.extraToml ?? "").trim().length > 0;
   const [nicknameInput, setNicknameInput] = useState("");
+  // Auto-open when the draft arrives with extra config (imported files and
+  // the MCP/skills templates) so the preserved content is visible up front.
+  const [advancedOpen, setAdvancedOpen] = useState(hasExtraConfig);
   const effortOptions = codexEffortOptionsForModel(
     value.config.model,
     value.config.modelReasoningEffort,
   );
   const nicknames = value.config.nicknameCandidates;
-  const hasExtraConfig = (value.config.extraToml ?? "").trim().length > 0;
 
   const setNicknames = (next: string[]) => {
     onUpdate({
@@ -766,13 +770,52 @@ function CodexAdvancedFields({
           </div>
         </FieldShell>
       </div>
-      {hasExtraConfig
-        ? (
-          <p className="col-span-3 text-sm text-[var(--text-muted)]">
-            已包含高级原生配置（如 MCP 服务器），安装或另存模板时将原样保留。
-          </p>
-        )
-        : null}
+      <div className="col-span-3">
+        <button
+          aria-expanded={advancedOpen}
+          className="flex items-center gap-1 text-sm font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text)]"
+          onClick={() => {
+            setAdvancedOpen((open) => !open);
+          }}
+          type="button"
+        >
+          <ChevronRight
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 transition-transform",
+              advancedOpen && "rotate-90",
+            )}
+          />
+          高级配置（TOML）
+        </button>
+        {advancedOpen
+          ? (
+            <div className="mt-2.5 space-y-1.5">
+              <Textarea
+                aria-label="高级配置（TOML）"
+                className="font-mono text-xs leading-5"
+                id="codex-extra-toml"
+                onChange={(event) => {
+                  const text = event.currentTarget.value;
+                  onUpdate({
+                    ...value,
+                    config: {
+                      ...value.config,
+                      extraToml: text.trim().length === 0 ? null : text,
+                    },
+                  });
+                }}
+                rows={6}
+                spellCheck={false}
+                value={value.config.extraToml ?? ""}
+              />
+              <p className="text-xs text-[var(--text-subtle)]">
+                可写官方支持的其他 config.toml 键（如 [mcp_servers.*]、[[skills.config]]），安装与另存模板时原样写入；名称、描述、模型等基础字段不可在此覆盖。
+              </p>
+            </div>
+          )
+          : null}
+      </div>
     </div>
   );
 }

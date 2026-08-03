@@ -459,7 +459,7 @@ describe("StructuredEditor", () => {
     );
   });
 
-  it("reveals preserved advanced native config on codex drafts", async () => {
+  it("opens the advanced toml editor when the draft carries extra config", async () => {
     renderEditor({
       draft: codexDraftWith({
         extraToml:
@@ -469,14 +469,31 @@ describe("StructuredEditor", () => {
     });
     expect(await screen.findByText("列表来自缓存，可手动输入")).toBeVisible();
 
-    expect(screen.getByText(/高级原生配置/)).toBeVisible();
+    expect(
+      screen.getByRole("textbox", { name: "高级配置（TOML）" }),
+    ).toHaveValue('[mcp_servers.docs]\nurl = "https://developers.openai.com/mcp"\n');
   });
 
-  it("hides the advanced-config note when there is none", async () => {
-    renderEditor({ draft: codexDraft, targets: codexTargets });
+  it("keeps the advanced toml editor collapsed until requested", async () => {
+    const user = userEvent.setup();
+    const callbacks = renderEditor({
+      draft: codexDraft,
+      targets: codexTargets,
+    });
     expect(await screen.findByText("列表来自缓存，可手动输入")).toBeVisible();
+    expect(
+      screen.queryByRole("textbox", { name: "高级配置（TOML）" }),
+    ).not.toBeInTheDocument();
 
-    expect(screen.queryByText(/高级原生配置/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "高级配置（TOML）" }));
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "高级配置（TOML）" }),
+      { target: { value: "[mcp_servers.docs]\n" } },
+    );
+
+    expect(callbacks.onDraftChange).toHaveBeenCalledWith(
+      codexDraftWith({ extraToml: "[mcp_servers.docs]\n" }),
+    );
   });
 
   it("explains sandbox modes from the help tooltip", async () => {
