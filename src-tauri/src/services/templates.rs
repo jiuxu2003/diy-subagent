@@ -227,6 +227,46 @@ mod tests {
     }
 
     #[test]
+    fn saving_an_imported_codex_draft_keeps_unmodeled_tables() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let service = service(&temporary);
+        let adapter = service.adapters.get(AgentPlatform::Codex);
+        let native = br#"
+name = "docs_researcher"
+description = "Documentation specialist."
+developer_instructions = "Use the docs MCP server."
+
+[mcp_servers.openaiDeveloperDocs]
+url = "https://developers.openai.com/mcp"
+"#;
+        let mut draft = adapter
+            .parse(native, "docs_researcher.toml")
+            .expect("native file parses")
+            .draft;
+        draft.provenance = DraftProvenance::Imported {
+            source_id: "source-id".to_owned(),
+            expected_revision: "revision".to_owned(),
+        };
+
+        let summary = service
+            .save_personal_template("带 MCP 的模板".to_owned(), draft)
+            .expect("imported draft saves as a template");
+        let redraft = service
+            .get_template(&summary.id)
+            .expect("personal template reloads")
+            .to_draft();
+        let rendered = adapter
+            .render(&redraft, None)
+            .expect("template draft renders from scratch");
+        let text = String::from_utf8(rendered.bytes).expect("valid UTF-8");
+
+        assert!(
+            text.contains("[mcp_servers.openaiDeveloperDocs]"),
+            "unmodeled tables survive the template round trip"
+        );
+    }
+
+    #[test]
     fn builtin_catalog_contains_the_blank_template_and_the_six_official_examples() {
         let temporary = tempdir().expect("temporary directory creates");
         let service = service(&temporary);

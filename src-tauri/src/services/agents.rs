@@ -18,7 +18,7 @@ use crate::{
             DeleteAgentPreview, DeleteAgentResult, DeletePlanToken, DiscoveredAgent,
             DraftProvenance, InventoryGroup, NativeFormat, OwnershipStatus, ParseStatus,
             PlatformDirectory, PreviewBatch, PreviewTarget, SourceId, SourceRevision,
-            TargetSelection, WritePlanToken,
+            TargetSelection, ValidationSeverity, WritePlanToken,
         },
         ports::Clock,
     },
@@ -460,7 +460,10 @@ impl AgentApplicationService {
         targets: Vec<TargetSelection>,
     ) -> Result<PreviewBatch, AppError> {
         let draft_issues = validate_agent_draft(&draft);
-        if !draft_issues.is_empty() {
+        if draft_issues
+            .iter()
+            .any(|issue| issue.severity == ValidationSeverity::Error)
+        {
             return Err(AppError::validation(draft_issues));
         }
         if targets.is_empty() {
@@ -494,7 +497,10 @@ impl AgentApplicationService {
         for selection in targets {
             let adapter = self.adapters.get(selection.platform);
             let validation_issues = adapter.validate_draft(&draft);
-            if !validation_issues.is_empty() {
+            if validation_issues
+                .iter()
+                .any(|issue| issue.severity == ValidationSeverity::Error)
+            {
                 return Err(AppError::validation(validation_issues));
             }
             let root = self.paths.root_path(selection.platform)?;
@@ -599,6 +605,7 @@ impl AgentApplicationService {
             token,
             expires_at_ms,
             targets: preview_targets,
+            draft_issues,
         })
     }
 
@@ -874,6 +881,33 @@ mod tests {
                 template_version: "1.0.0".to_owned(),
             },
         }
+    }
+
+    #[test]
+    fn preview_surfaces_builtin_shadow_warnings_without_blocking() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let mut draft = sample_draft();
+        draft.logical_name = "explorer".to_owned();
+
+        let preview = harness
+            .service
+            .preview_agent_install(
+                draft,
+                vec![TargetSelection {
+                    platform: AgentPlatform::Codex,
+                    conflict_action: ConflictAction::Fail,
+                }],
+            )
+            .expect("a warning-level issue must not block the preview");
+
+        assert_eq!(preview.draft_issues.len(), 1);
+        assert_eq!(preview.draft_issues[0].code, "agent.codex_builtin_shadowed");
+        assert_eq!(
+            preview.draft_issues[0].severity,
+            ValidationSeverity::Warning
+        );
+        assert_eq!(preview.targets.len(), 1);
     }
 
     fn discovered_source(scan: &InventoryScan, platform: AgentPlatform) -> DiscoveredAgent {

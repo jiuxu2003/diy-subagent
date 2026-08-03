@@ -200,6 +200,7 @@ export const previewBatchSchema = z.object({
 	token: z.string(),
 	expiresAtMs: z.number().int(),
 	targets: z.array(previewTargetSchema).min(1),
+	draftIssues: z.array(validationIssueSchema),
 });
 export type PreviewBatch = z.infer<typeof previewBatchSchema>;
 

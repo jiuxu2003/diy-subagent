@@ -3,11 +3,13 @@ import { describe, expect, it } from "vitest";
 import deleteAgentContractFixture from "../../tests/fixtures/delete-agent-contract.json?raw";
 import importAgentResultFixture from "../../tests/fixtures/import-agent-result-claude.json?raw";
 import platformDirectoryFixture from "../../tests/fixtures/platform-directory-claude.json?raw";
+import previewBatchFixture from "../../tests/fixtures/preview-batch-codex.json?raw";
 import {
   codexModelListSchema,
   deleteAgentContractFixtureSchema,
   importAgentResultSchema,
   platformDirectorySchema,
+  previewBatchSchema,
 } from "./index";
 
 const importedFixtures = [
@@ -132,6 +134,19 @@ describe("codexModelListSchema", () => {
     });
 
     expect(parsed.success).toBe(false);
+  });
+});
+
+describe("previewBatchSchema", () => {
+  it("accepts the shared Rust preview batch fixture with draft warnings", () => {
+    const fixture: unknown = JSON.parse(previewBatchFixture);
+
+    const parsed = previewBatchSchema.parse(fixture);
+
+    expect(parsed.draftIssues).toHaveLength(1);
+    expect(parsed.draftIssues[0]?.code).toBe("agent.codex_builtin_shadowed");
+    expect(parsed.draftIssues[0]?.severity).toBe("warning");
+    expect(parsed.targets[0]?.platform).toBe("codex");
   });
 });
 

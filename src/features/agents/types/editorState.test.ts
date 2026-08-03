@@ -90,7 +90,7 @@ describe("agentEditorReducer", () => {
       agentEditorReducer(initial, { type: "previewStarted" }),
       {
         type: "previewSucceeded",
-        preview: { token: "token", expiresAtMs: 1, targets: [] },
+        preview: { token: "token", expiresAtMs: 1, targets: [], draftIssues: [] },
       },
     );
     const changed = agentEditorReducer(reviewing, {
@@ -108,7 +108,7 @@ describe("agentEditorReducer", () => {
       agentEditorReducer(initial, { type: "previewStarted" }),
       {
         type: "previewSucceeded",
-        preview: { token: "token", expiresAtMs: 1, targets: [] },
+        preview: { token: "token", expiresAtMs: 1, targets: [], draftIssues: [] },
       },
     );
     const committing = agentEditorReducer(reviewing, { type: "commitStarted" });

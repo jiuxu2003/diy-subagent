@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
 import { useState } from "react";
 
 import type {
@@ -17,6 +17,7 @@ import {
   Textarea,
 } from "../../../components/ui/FormField";
 import { HelpTip } from "../../../components/ui/Tooltip";
+import { Pill } from "../../../components/ui/Pill";
 import { cn } from "../../../lib/formatting/cn";
 import { platformLabel } from "../../../lib/formatting/platform";
 import { useCodexModels } from "../hooks/useCodexModels";
@@ -60,23 +61,29 @@ const claudePermissionModeOptions = [
 ];
 
 /**
- * Reasoning-effort ladders per GPT model family. Sources: the official
- * models page (learn.chatgpt.com/docs/models, 2026-07-24: the gpt-5.6-sol
- * picker offers Low/Medium/High/Extra high/Max/Ultra) and the Codex
- * config-reference baseline (minimal..xhigh). Matching uses the longest
- * prefix against the trimmed model id.
+ * Reasoning-effort ladders per GPT model family. Sources: per-family effort
+ * support on the official API model pages (developers.openai.com/api/docs/
+ * models/*, 2026-08-03: gpt-5.6 supports none..max, gpt-5.5 and gpt-5.4
+ * support none..xhigh with none as the 5.4 API default, gpt-5.3-codex
+ * supports low..xhigh) plus the ultra tier the gpt-5.6 picker exposes
+ * (learn.chatgpt.com/docs/models). Matching uses the longest prefix against
+ * the trimmed model id.
  */
 const codexEffortLaddersByModelPrefix: readonly (readonly [
   string,
   readonly string[],
 ])[] = [
-  ["gpt-5.6", ["low", "medium", "high", "xhigh", "max", "ultra"]],
-  ["gpt-5.5", ["minimal", "low", "medium", "high", "xhigh"]],
-  ["gpt-5.4", ["minimal", "low", "medium", "high", "xhigh"]],
-  ["gpt-5.3", ["minimal", "low", "medium", "high"]],
+  ["gpt-5.6", ["none", "low", "medium", "high", "xhigh", "max", "ultra"]],
+  ["gpt-5.5", ["none", "low", "medium", "high", "xhigh"]],
+  ["gpt-5.4", ["none", "low", "medium", "high", "xhigh"]],
+  ["gpt-5.3", ["low", "medium", "high", "xhigh"]],
 ];
 
-/** Fallback ladder for unknown/non-GPT models and the inherit (empty) case. */
+/**
+ * Fallback ladder for unknown/non-GPT models and the inherit (empty) case;
+ * mirrors the Codex config-reference baseline (minimal..xhigh), which does
+ * not document `none` for `model_reasoning_effort`.
+ */
 const codexBaselineEffortLadder: readonly string[] = [
   "minimal",
   "low",
@@ -602,10 +609,31 @@ function CodexAdvancedFields({
 }) {
   const models = useCodexModels();
   const catalogModels = models.catalog?.models ?? [];
+  const [nicknameInput, setNicknameInput] = useState("");
   const effortOptions = codexEffortOptionsForModel(
     value.config.model,
     value.config.modelReasoningEffort,
   );
+  const nicknames = value.config.nicknameCandidates;
+  const hasExtraConfig = (value.config.extraToml ?? "").trim().length > 0;
+
+  const setNicknames = (next: string[]) => {
+    onUpdate({
+      ...value,
+      config: { ...value.config, nicknameCandidates: next },
+    });
+  };
+  const commitNicknameInput = () => {
+    const nickname = nicknameInput.trim();
+    if (nickname.length === 0) {
+      return;
+    }
+    setNicknameInput("");
+    if (nicknames.includes(nickname)) {
+      return;
+    }
+    setNicknames([...nicknames, nickname]);
+  };
 
   return (
     <div className="mt-3 grid grid-cols-3 gap-5 border-t border-[var(--border)] pt-3">
@@ -695,6 +723,56 @@ function CodexAdvancedFields({
           value={toSelectValue(value.config.sandboxMode)}
         />
       </FieldShell>
+      <div className="col-span-3">
+        <FieldShell
+          htmlFor="codex-nicknames"
+          label="显示昵称"
+          hint="回车添加；仅限 ASCII 字母、数字、空格、- 与 _"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {nicknames.map((nickname) => (
+              <Pill className="pr-1" key={nickname}>
+                {nickname}
+                <button
+                  aria-label={`移除昵称 ${nickname}`}
+                  className="rounded-full p-0.5 transition-colors hover:text-[var(--text)]"
+                  onClick={() => {
+                    setNicknames(
+                      nicknames.filter((item) => item !== nickname),
+                    );
+                  }}
+                  type="button"
+                >
+                  <X aria-hidden="true" className="size-3" />
+                </button>
+              </Pill>
+            ))}
+            <Input
+              className="min-w-44 flex-1"
+              id="codex-nicknames"
+              onChange={(event) => {
+                setNicknameInput(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitNicknameInput();
+                }
+              }}
+              placeholder="运行多个实例时用于区分显示"
+              spellCheck={false}
+              value={nicknameInput}
+            />
+          </div>
+        </FieldShell>
+      </div>
+      {hasExtraConfig
+        ? (
+          <p className="col-span-3 text-sm text-[var(--text-muted)]">
+            已包含高级原生配置（如 MCP 服务器），安装或另存模板时将原样保留。
+          </p>
+        )
+        : null}
     </div>
   );
 }
