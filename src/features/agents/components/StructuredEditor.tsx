@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { ChevronRight, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
 
 import type {
@@ -17,6 +17,7 @@ import {
   Textarea,
 } from "../../../components/ui/FormField";
 import { HelpTip } from "../../../components/ui/Tooltip";
+import { Pill } from "../../../components/ui/Pill";
 import { cn } from "../../../lib/formatting/cn";
 import { platformLabel } from "../../../lib/formatting/platform";
 import { useCodexModels } from "../hooks/useCodexModels";
@@ -60,23 +61,29 @@ const claudePermissionModeOptions = [
 ];
 
 /**
- * Reasoning-effort ladders per GPT model family. Sources: the official
- * models page (learn.chatgpt.com/docs/models, 2026-07-24: the gpt-5.6-sol
- * picker offers Low/Medium/High/Extra high/Max/Ultra) and the Codex
- * config-reference baseline (minimal..xhigh). Matching uses the longest
- * prefix against the trimmed model id.
+ * Reasoning-effort ladders per GPT model family. Sources: per-family effort
+ * support on the official API model pages (developers.openai.com/api/docs/
+ * models/*, 2026-08-03: gpt-5.6 supports none..max, gpt-5.5 and gpt-5.4
+ * support none..xhigh with none as the 5.4 API default, gpt-5.3-codex
+ * supports low..xhigh) plus the ultra tier the gpt-5.6 picker exposes
+ * (learn.chatgpt.com/docs/models). Matching uses the longest prefix against
+ * the trimmed model id.
  */
 const codexEffortLaddersByModelPrefix: readonly (readonly [
   string,
   readonly string[],
 ])[] = [
-  ["gpt-5.6", ["low", "medium", "high", "xhigh", "max", "ultra"]],
-  ["gpt-5.5", ["minimal", "low", "medium", "high", "xhigh"]],
-  ["gpt-5.4", ["minimal", "low", "medium", "high", "xhigh"]],
-  ["gpt-5.3", ["minimal", "low", "medium", "high"]],
+  ["gpt-5.6", ["none", "low", "medium", "high", "xhigh", "max", "ultra"]],
+  ["gpt-5.5", ["none", "low", "medium", "high", "xhigh"]],
+  ["gpt-5.4", ["none", "low", "medium", "high", "xhigh"]],
+  ["gpt-5.3", ["low", "medium", "high", "xhigh"]],
 ];
 
-/** Fallback ladder for unknown/non-GPT models and the inherit (empty) case. */
+/**
+ * Fallback ladder for unknown/non-GPT models and the inherit (empty) case;
+ * mirrors the Codex config-reference baseline (minimal..xhigh), which does
+ * not document `none` for `model_reasoning_effort`.
+ */
 const codexBaselineEffortLadder: readonly string[] = [
   "minimal",
   "low",
@@ -228,6 +235,7 @@ export function StructuredEditor({
             hint="说明何时使用，也说明何时不要使用"
           >
             <Textarea
+              className="min-h-14 transition-[min-height] duration-200 focus:min-h-28"
               id="description"
               onChange={(event) => {
                 onDraftChange({
@@ -250,6 +258,7 @@ export function StructuredEditor({
             hint="原生字段 developer_instructions"
           >
             <Textarea
+              className="min-h-24 transition-[min-height] duration-200 focus:min-h-64"
               id="developer-instructions"
               onChange={(event) => {
                 onDraftChange({
@@ -257,7 +266,6 @@ export function StructuredEditor({
                   developerInstructions: event.currentTarget.value,
                 });
               }}
-              rows={12}
               value={draft.developerInstructions}
             />
           </FieldShell>
@@ -602,10 +610,34 @@ function CodexAdvancedFields({
 }) {
   const models = useCodexModels();
   const catalogModels = models.catalog?.models ?? [];
+  const hasExtraConfig = (value.config.extraToml ?? "").trim().length > 0;
+  const [nicknameInput, setNicknameInput] = useState("");
+  // Auto-open when the draft arrives with extra config (imported files and
+  // the MCP/skills templates) so the preserved content is visible up front.
+  const [advancedOpen, setAdvancedOpen] = useState(hasExtraConfig);
   const effortOptions = codexEffortOptionsForModel(
     value.config.model,
     value.config.modelReasoningEffort,
   );
+  const nicknames = value.config.nicknameCandidates;
+
+  const setNicknames = (next: string[]) => {
+    onUpdate({
+      ...value,
+      config: { ...value.config, nicknameCandidates: next },
+    });
+  };
+  const commitNicknameInput = () => {
+    const nickname = nicknameInput.trim();
+    if (nickname.length === 0) {
+      return;
+    }
+    setNicknameInput("");
+    if (nicknames.includes(nickname)) {
+      return;
+    }
+    setNicknames([...nicknames, nickname]);
+  };
 
   return (
     <div className="mt-3 grid grid-cols-3 gap-5 border-t border-[var(--border)] pt-3">
@@ -695,6 +727,95 @@ function CodexAdvancedFields({
           value={toSelectValue(value.config.sandboxMode)}
         />
       </FieldShell>
+      <div className="col-span-3">
+        <FieldShell
+          htmlFor="codex-nicknames"
+          label="显示昵称"
+          hint="回车添加；仅限 ASCII 字母、数字、空格、- 与 _"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {nicknames.map((nickname) => (
+              <Pill className="pr-1" key={nickname}>
+                {nickname}
+                <button
+                  aria-label={`移除昵称 ${nickname}`}
+                  className="rounded-full p-0.5 transition-colors hover:text-[var(--text)]"
+                  onClick={() => {
+                    setNicknames(
+                      nicknames.filter((item) => item !== nickname),
+                    );
+                  }}
+                  type="button"
+                >
+                  <X aria-hidden="true" className="size-3" />
+                </button>
+              </Pill>
+            ))}
+            <Input
+              className="min-w-44 flex-1"
+              id="codex-nicknames"
+              onChange={(event) => {
+                setNicknameInput(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitNicknameInput();
+                }
+              }}
+              placeholder="运行多个实例时用于区分显示"
+              spellCheck={false}
+              value={nicknameInput}
+            />
+          </div>
+        </FieldShell>
+      </div>
+      <div className="col-span-3">
+        <button
+          aria-expanded={advancedOpen}
+          className="flex items-center gap-1 text-sm font-medium text-[var(--text-muted)] transition-colors hover:text-[var(--text)]"
+          onClick={() => {
+            setAdvancedOpen((open) => !open);
+          }}
+          type="button"
+        >
+          <ChevronRight
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 transition-transform",
+              advancedOpen && "rotate-90",
+            )}
+          />
+          高级配置（TOML）
+        </button>
+        {advancedOpen
+          ? (
+            <div className="mt-2.5 space-y-1.5">
+              <Textarea
+                aria-label="高级配置（TOML）"
+                className="font-mono text-xs leading-5"
+                id="codex-extra-toml"
+                onChange={(event) => {
+                  const text = event.currentTarget.value;
+                  onUpdate({
+                    ...value,
+                    config: {
+                      ...value.config,
+                      extraToml: text.trim().length === 0 ? null : text,
+                    },
+                  });
+                }}
+                rows={6}
+                spellCheck={false}
+                value={value.config.extraToml ?? ""}
+              />
+              <p className="text-xs text-[var(--text-subtle)]">
+                可写官方支持的其他 config.toml 键（如 [mcp_servers.*]、[[skills.config]]），安装与另存模板时原样写入；名称、描述、模型等基础字段不可在此覆盖。
+              </p>
+            </div>
+          )
+          : null}
+      </div>
     </div>
   );
 }

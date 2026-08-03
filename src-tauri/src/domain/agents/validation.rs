@@ -35,11 +35,30 @@ pub fn validate_logical_name(name: &str) -> Result<(), ValidationIssue> {
     ))
 }
 
+/// Built-in Codex agents; a same-named custom agent is legal but shadows the
+/// built-in (custom takes precedence), so we surface a warning instead of an
+/// error.
+pub const CODEX_BUILTIN_AGENT_NAMES: [&str; 3] = ["default", "worker", "explorer"];
+
 pub fn validate_agent_draft(draft: &AgentDraft) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
 
     if let Err(issue) = validate_logical_name(draft.logical_name.trim()) {
         issues.push(issue);
+    }
+
+    let trimmed_name = draft.logical_name.trim();
+    if draft.platform_overrides.contains_key(&AgentPlatform::Codex)
+        && CODEX_BUILTIN_AGENT_NAMES.contains(&trimmed_name)
+    {
+        issues.push(warning(
+            "agent.codex_builtin_shadowed",
+            "logicalName",
+            Some("name"),
+            &format!(
+                "「{trimmed_name}」是 Codex 内置 agent，同名安装后会遮蔽内置行为（自定义优先）。"
+            ),
+        ));
     }
 
     require_text(
@@ -113,6 +132,7 @@ fn validate_platform_override(
                 "platformOverrides.codex.nicknameCandidates",
                 &value.nickname_candidates,
             );
+            validate_nickname_character_set(issues, &value.nickname_candidates);
             validate_codex_extra_toml(issues, value.extra_toml.as_deref());
         }
         PlatformOverride::Cursor(_) => {}
@@ -125,6 +145,24 @@ fn validate_platform_override(
             None,
             "平台覆盖类型不匹配。",
         ));
+    }
+}
+
+/// Codex nicknames may only use ASCII letters, digits, spaces, hyphens, and
+/// underscores; empty items are already reported by the uniqueness check.
+fn validate_nickname_character_set(issues: &mut Vec<ValidationIssue>, nicknames: &[String]) {
+    let is_supported =
+        |byte: u8| byte.is_ascii_alphanumeric() || byte == b' ' || byte == b'-' || byte == b'_';
+    for nickname in nicknames {
+        let normalized = nickname.trim();
+        if !normalized.is_empty() && !normalized.bytes().all(is_supported) {
+            issues.push(issue(
+                "agent.invalid_nickname",
+                "platformOverrides.codex.nicknameCandidates",
+                Some("nickname_candidates"),
+                "昵称只能使用 ASCII 字母、数字、空格、连字符和下划线。",
+            ));
+        }
     }
 }
 
@@ -200,13 +238,21 @@ fn issue(code: &str, field: &str, native_field: Option<&str>, message: &str) -> 
     }
 }
 
+fn warning(code: &str, field: &str, native_field: Option<&str>, message: &str) -> ValidationIssue {
+    ValidationIssue {
+        severity: ValidationSeverity::Warning,
+        ..issue(code, field, native_field, message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::{validate_agent_draft, validate_logical_name};
     use crate::domain::agents::{
-        AgentDraft, AgentPlatform, CodexOverride, DraftProvenance, PlatformOverride,
+        AgentDraft, AgentPlatform, ClaudeOverride, CodexOverride, DraftProvenance,
+        PlatformOverride, ValidationSeverity,
     };
 
     fn draft_with_codex_override(codex: CodexOverride) -> AgentDraft {
@@ -287,6 +333,50 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].code, "agent.reserved_extra_toml_key");
         assert_eq!(issues[0].native_field.as_deref(), Some("model"));
+    }
+
+    #[test]
+    fn nickname_candidates_must_use_the_documented_ascii_character_set() {
+        let draft = draft_with_codex_override(CodexOverride {
+            nickname_candidates: vec![
+                "Atlas Prime-2_x".to_owned(),
+                "小明".to_owned(),
+                "Echo!".to_owned(),
+            ],
+            ..CodexOverride::default()
+        });
+
+        let issues = validate_agent_draft(&draft);
+
+        assert_eq!(issues.len(), 2);
+        assert!(issues
+            .iter()
+            .all(|issue| issue.code == "agent.invalid_nickname"));
+    }
+
+    #[test]
+    fn codex_builtin_agent_names_yield_a_shadowing_warning() {
+        let mut draft = draft_with_codex_override(CodexOverride::default());
+        draft.logical_name = "explorer".to_owned();
+
+        let issues = validate_agent_draft(&draft);
+
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].code, "agent.codex_builtin_shadowed");
+        assert_eq!(issues[0].severity, ValidationSeverity::Warning);
+        assert_eq!(issues[0].field, "logicalName");
+    }
+
+    #[test]
+    fn builtin_names_stay_silent_without_a_codex_override() {
+        let mut draft = draft_with_codex_override(CodexOverride::default());
+        draft.logical_name = "worker".to_owned();
+        draft.platform_overrides = BTreeMap::from([(
+            AgentPlatform::Claude,
+            PlatformOverride::Claude(ClaudeOverride::default()),
+        )]);
+
+        assert!(validate_agent_draft(&draft).is_empty());
     }
 
     #[test]

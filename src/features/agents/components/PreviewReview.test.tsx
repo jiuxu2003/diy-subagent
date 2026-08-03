@@ -23,6 +23,7 @@ const preview: PreviewBatch = {
       capabilityIssues: [],
     },
   ],
+  draftIssues: [],
 };
 
 const targets: TargetSelection[] = [
@@ -30,6 +31,37 @@ const targets: TargetSelection[] = [
 ];
 
 describe("PreviewReview", () => {
+  it("surfaces draft-level warnings without blocking the commit", () => {
+    render(
+      <PreviewReview
+        error={null}
+        isCommitting={false}
+        isRevealingRecovery={false}
+        onBack={vi.fn()}
+        onCommit={vi.fn()}
+        onRevealRecovery={vi.fn()}
+        preview={{
+          ...preview,
+          draftIssues: [
+            {
+              code: "agent.codex_builtin_shadowed",
+              field: "logicalName",
+              nativeField: "name",
+              message:
+                "「explorer」是 Codex 内置 agent，同名安装后会遮蔽内置行为（自定义优先）。",
+              severity: "warning",
+            },
+          ],
+        }}
+        recovery={null}
+        targets={targets}
+      />,
+    );
+
+    expect(screen.getByText(/是 Codex 内置 agent/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "确认安装" })).toBeEnabled();
+  });
+
   it("offers the backend-provided manual recovery directory action", async () => {
     const user = userEvent.setup();
     const onRevealRecovery = vi.fn();

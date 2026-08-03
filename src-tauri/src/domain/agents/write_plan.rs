@@ -42,6 +42,9 @@ pub struct PreviewBatch {
     pub token: WritePlanToken,
     pub expires_at_ms: i64,
     pub targets: Vec<PreviewTarget>,
+    /// Draft-level non-blocking issues (only warnings survive the preview
+    /// gate; error-severity issues abort the preview instead).
+    pub draft_issues: Vec<ValidationIssue>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

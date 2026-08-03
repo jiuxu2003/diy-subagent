@@ -213,6 +213,7 @@ describe("StructuredEditor", () => {
 
     expect(await openEffortOptions(user)).toEqual([
       "继承",
+      "none",
       "low",
       "medium",
       "high",
@@ -232,7 +233,24 @@ describe("StructuredEditor", () => {
 
     expect(await openEffortOptions(user)).toEqual([
       "继承",
-      "minimal",
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+  });
+
+  it("drops minimal for gpt-5.3 codex models", async () => {
+    const user = userEvent.setup();
+    renderEditor({
+      draft: codexDraftWith({ model: "gpt-5.3-codex" }),
+      targets: codexTargets,
+    });
+    expect(await screen.findByText("列表来自缓存，可手动输入")).toBeVisible();
+
+    expect(await openEffortOptions(user)).toEqual([
+      "继承",
       "low",
       "medium",
       "high",
@@ -271,7 +289,7 @@ describe("StructuredEditor", () => {
 
     expect(await openEffortOptions(user)).toEqual([
       "继承",
-      "minimal",
+      "none",
       "low",
       "medium",
       "high",
@@ -415,6 +433,67 @@ describe("StructuredEditor", () => {
       forceRefresh: true,
     });
     expect(await screen.findByText("已获取 1 个模型")).toBeVisible();
+  });
+
+  it("adds and removes codex nickname candidates as pills", async () => {
+    const user = userEvent.setup();
+    const callbacks = renderEditor({
+      draft: codexDraftWith({ nicknameCandidates: ["Atlas"] }),
+      targets: codexTargets,
+    });
+    expect(await screen.findByText("列表来自缓存，可手动输入")).toBeVisible();
+
+    await user.type(
+      screen.getByRole("textbox", { name: "显示昵称" }),
+      "Delta{Enter}",
+    );
+
+    expect(callbacks.onDraftChange).toHaveBeenCalledWith(
+      codexDraftWith({ nicknameCandidates: ["Atlas", "Delta"] }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "移除昵称 Atlas" }));
+
+    expect(callbacks.onDraftChange).toHaveBeenLastCalledWith(
+      codexDraftWith({ nicknameCandidates: [] }),
+    );
+  });
+
+  it("opens the advanced toml editor when the draft carries extra config", async () => {
+    renderEditor({
+      draft: codexDraftWith({
+        extraToml:
+          '[mcp_servers.docs]\nurl = "https://developers.openai.com/mcp"\n',
+      }),
+      targets: codexTargets,
+    });
+    expect(await screen.findByText("列表来自缓存，可手动输入")).toBeVisible();
+
+    expect(
+      screen.getByRole("textbox", { name: "高级配置（TOML）" }),
+    ).toHaveValue('[mcp_servers.docs]\nurl = "https://developers.openai.com/mcp"\n');
+  });
+
+  it("keeps the advanced toml editor collapsed until requested", async () => {
+    const user = userEvent.setup();
+    const callbacks = renderEditor({
+      draft: codexDraft,
+      targets: codexTargets,
+    });
+    expect(await screen.findByText("列表来自缓存，可手动输入")).toBeVisible();
+    expect(
+      screen.queryByRole("textbox", { name: "高级配置（TOML）" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "高级配置（TOML）" }));
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "高级配置（TOML）" }),
+      { target: { value: "[mcp_servers.docs]\n" } },
+    );
+
+    expect(callbacks.onDraftChange).toHaveBeenCalledWith(
+      codexDraftWith({ extraToml: "[mcp_servers.docs]\n" }),
+    );
   });
 
   it("explains sandbox modes from the help tooltip", async () => {

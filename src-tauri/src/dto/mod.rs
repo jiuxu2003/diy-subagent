@@ -245,7 +245,8 @@ mod tests {
     use super::*;
     use crate::domain::agents::{
         ClaudeOverride, DeleteAgentPreview, DeleteAgentResult, DeletePlanToken, DraftProvenance,
-        PlatformOverride,
+        PlatformOverride, PreviewBatch, PreviewTarget, ValidationIssue, ValidationSeverity,
+        WritePlanToken,
     };
 
     #[test]
@@ -297,6 +298,43 @@ mod tests {
             "../../../tests/fixtures/platform-directory-claude.json"
         ))
         .expect("shared fixture parses");
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn preview_batch_matches_the_shared_frontend_fixture() {
+        let batch = PreviewBatch {
+            token: WritePlanToken("write-plan-token".to_owned()),
+            expires_at_ms: 1_753_000_600_000,
+            targets: vec![PreviewTarget {
+                platform: AgentPlatform::Codex,
+                target_path: "~/.codex/agents/explorer.toml".to_owned(),
+                native_format: NativeFormat::Toml,
+                native_content: "name = \"explorer\"\n".to_owned(),
+                unified_diff: String::new(),
+                current_revision: None,
+                will_create_directory: true,
+                will_create_backup: false,
+                conflict_detected: false,
+                validation_issues: Vec::new(),
+                capability_issues: Vec::new(),
+            }],
+            draft_issues: vec![ValidationIssue {
+                code: "agent.codex_builtin_shadowed".to_owned(),
+                field: "logicalName".to_owned(),
+                native_field: Some("name".to_owned()),
+                message:
+                    "「explorer」是 Codex 内置 agent，同名安装后会遮蔽内置行为（自定义优先）。"
+                        .to_owned(),
+                severity: ValidationSeverity::Warning,
+            }],
+        };
+        let actual = serde_json::to_value(batch).expect("preview batch serializes");
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/preview-batch-codex.json"
+        ))
+        .expect("shared preview fixture parses");
 
         assert_eq!(actual, expected);
     }

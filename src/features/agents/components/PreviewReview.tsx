@@ -135,6 +135,19 @@ export function PreviewReview({
         )
         : null}
 
+      {preview.draftIssues.length > 0
+        ? (
+          <div
+            className="space-y-1 rounded-xl bg-[var(--warning-soft)] px-4 py-3 text-sm text-[var(--warning)]"
+            role="status"
+          >
+            {preview.draftIssues.map((issue) => (
+              <p key={`${issue.code}:${issue.field}`}>{issue.message}</p>
+            ))}
+          </div>
+        )
+        : null}
+
       <Tabs.Root defaultValue={firstTarget.platform}>
         {/* Styled to match the SegmentedControl primitive in the top bar. */}
         <Tabs.List

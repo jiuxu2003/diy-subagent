@@ -62,10 +62,11 @@ impl AgentFormatAdapter for CodexAdapter {
                 model_reasoning_effort: optional_string(&document, "model_reasoning_effort"),
                 sandbox_mode: optional_string(&document, "sandbox_mode"),
                 nickname_candidates: string_array(&document, "nickname_candidates"),
-                // Unknown tables stay in the original file and are preserved
-                // through the `original_bytes` render path; only their key
-                // names are surfaced via `preserved_fields`.
-                extra_toml: None,
+                // Unknown top-level items ride along as a free-form fragment
+                // so paths that render without the original file (saving as a
+                // personal template) keep them; in-place rewrites merge the
+                // same items over `original_bytes`, which stays idempotent.
+                extra_toml: unmodeled_fragment(&document),
             }),
         );
 
@@ -161,6 +162,24 @@ impl AgentFormatAdapter for CodexAdapter {
             bytes: document.to_string().into_bytes(),
             capability_issues,
         })
+    }
+}
+
+/// Collects every top-level item outside the structured schema into a
+/// standalone TOML fragment, keeping the formatting and comments attached to
+/// those items. Reserved keys are excluded by construction, so the fragment
+/// always passes draft validation.
+fn unmodeled_fragment(document: &DocumentMut) -> Option<String> {
+    let mut fragment = DocumentMut::new();
+    for (key, item) in document.iter() {
+        if !CodexOverride::RESERVED_TOP_LEVEL_KEYS.contains(&key) {
+            fragment.insert(key, item.clone());
+        }
+    }
+    if fragment.as_table().is_empty() {
+        None
+    } else {
+        Some(fragment.to_string())
     }
 }
 
@@ -279,6 +298,45 @@ url = "https://developers.openai.com/mcp"
             "Use the docs MCP server.\nDo not make code changes."
         );
         assert_eq!(parsed.preserved_fields, vec!["mcp_servers".to_owned()]);
+    }
+
+    #[test]
+    fn parse_backfills_unknown_tables_into_extra_toml() {
+        let original = br#"
+name = "docs_researcher"
+description = "Documentation specialist."
+developer_instructions = "Use the docs MCP server."
+approval_policy = "never"
+
+[mcp_servers.openaiDeveloperDocs]
+url = "https://developers.openai.com/mcp"
+"#;
+        let parsed = CodexAdapter
+            .parse(original, "docs_researcher.toml")
+            .expect("plain TOML parses");
+
+        let Some(PlatformOverride::Codex(codex)) = parsed
+            .draft
+            .platform_overrides
+            .get(&AgentPlatform::Codex)
+            .cloned()
+        else {
+            panic!("parsed draft carries a Codex override");
+        };
+        let extra = codex
+            .extra_toml
+            .as_deref()
+            .expect("unknown keys are captured");
+        assert!(extra.contains("[mcp_servers.openaiDeveloperDocs]"));
+        assert!(extra.contains("approval_policy = \"never\""));
+        assert!(!extra.contains("developer_instructions"));
+
+        let rendered = CodexAdapter
+            .render(&parsed.draft, None)
+            .expect("render without original bytes succeeds");
+        let text = String::from_utf8(rendered.bytes).expect("valid UTF-8");
+        assert!(text.contains("[mcp_servers.openaiDeveloperDocs]"));
+        assert!(text.contains("approval_policy = \"never\""));
     }
 
     #[test]

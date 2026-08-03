@@ -1,0 +1,28 @@
+{
+  "token": "write-plan-token",
+  "expiresAtMs": 1753000600000,
+  "targets": [
+    {
+      "platform": "codex",
+      "targetPath": "~/.codex/agents/explorer.toml",
+      "nativeFormat": "toml",
+      "nativeContent": "name = \"explorer\"\n",
+      "unifiedDiff": "",
+      "currentRevision": null,
+      "willCreateDirectory": true,
+      "willCreateBackup": false,
+      "conflictDetected": false,
+      "validationIssues": [],
+      "capabilityIssues": []
+    }
+  ],
+  "draftIssues": [
+    {
+      "code": "agent.codex_builtin_shadowed",
+      "field": "logicalName",
+      "nativeField": "name",
+      "message": "「explorer」是 Codex 内置 agent，同名安装后会遮蔽内置行为（自定义优先）。",
+      "severity": "warning"
+    }
+  ]
+}
