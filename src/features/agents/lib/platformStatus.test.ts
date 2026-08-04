@@ -9,6 +9,7 @@ function directory(
 ): InventoryScan["directories"][number] {
   return {
     platform,
+    scope: "personal",
     absolutePath: `/Users/example/.${platform}/agents`,
     source: "default",
     availability: "missing",
@@ -22,6 +23,7 @@ function source(platform: "claude" | "codex" | "cursor"): DiscoveredAgent {
   return {
     sourceId: `${platform}-source`,
     platform,
+    scope: "personal",
     logicalName: "reviewer",
     description: null,
     revision: "rev",

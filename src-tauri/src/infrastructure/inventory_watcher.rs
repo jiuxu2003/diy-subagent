@@ -16,7 +16,7 @@ use tauri::{AppHandle, Emitter};
 use tracing::warn;
 
 use crate::{
-    domain::agents::AgentPlatform,
+    domain::agents::{AgentPlatform, DirectoryScope},
     error::{AppError, AppErrorKind},
     infrastructure::paths::PlatformPathResolver,
     services::AgentApplicationService,
@@ -24,6 +24,10 @@ use crate::{
 
 pub const INVENTORY_CHANGED_EVENT: &str = "inventory://changed";
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Watched roots are keyed per `(platform, scope)` so the personal and
+/// project agents directories of the same platform can be watched at once.
+type WatchedRoots = BTreeMap<(AgentPlatform, DirectoryScope), PathBuf>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,7 +38,7 @@ struct InventoryChangedPayload {
 
 pub struct InventoryWatcher {
     watcher: Mutex<Option<RecommendedWatcher>>,
-    watched_roots: Arc<RwLock<BTreeMap<AgentPlatform, PathBuf>>>,
+    watched_roots: Arc<RwLock<WatchedRoots>>,
     paths: Arc<PlatformPathResolver>,
 }
 
@@ -91,21 +95,25 @@ impl InventoryWatcher {
     }
 
     pub fn refresh_roots(&self) {
-        let desired = AgentPlatform::ALL
-            .into_iter()
-            .filter_map(|platform| match self.paths.root_path(platform) {
-                Ok(root) if root.is_dir() => Some((platform, root)),
-                Ok(_) => None,
+        let mut desired: WatchedRoots = BTreeMap::new();
+        for platform in AgentPlatform::ALL {
+            let scoped = match self.paths.scoped_roots(platform) {
+                Ok(scoped) => scoped,
                 Err(error) => {
                     warn!(
                         platform = %platform,
                         error_code = error.code(),
                         "inventory watcher skipped an unresolved platform root"
                     );
-                    None
+                    continue;
                 }
-            })
-            .collect::<BTreeMap<_, _>>();
+            };
+            for (scope, root) in scoped {
+                if root.is_dir() {
+                    desired.insert((platform, scope), root);
+                }
+            }
+        }
         let mut watcher_guard = self.watcher.lock();
         let Some(watcher) = watcher_guard.as_mut() else {
             return;
@@ -113,8 +121,8 @@ impl InventoryWatcher {
         let current = self.watched_roots.read().clone();
         let mut next = current.clone();
 
-        for (platform, root) in &current {
-            if desired.get(platform) == Some(root) {
+        for (key, root) in &current {
+            if desired.get(key) == Some(root) {
                 continue;
             }
             if let Err(source) = watcher.unwatch(root) {
@@ -123,16 +131,16 @@ impl InventoryWatcher {
                         .with_source(source),
                 );
             }
-            next.remove(platform);
+            next.remove(key);
         }
 
-        for (platform, root) in desired {
-            if current.get(&platform) == Some(&root) {
+        for (key, root) in desired {
+            if current.get(&key) == Some(&root) {
                 continue;
             }
             match watcher.watch(&root, RecursiveMode::Recursive) {
                 Ok(()) => {
-                    next.insert(platform, root);
+                    next.insert(key, root);
                 }
                 Err(source) => log_watch_error(
                     &AppError::new(
@@ -150,7 +158,7 @@ impl InventoryWatcher {
 
 fn run_event_loop<F>(
     receiver: Receiver<notify::Result<Event>>,
-    watched_roots: Arc<RwLock<BTreeMap<AgentPlatform, PathBuf>>>,
+    watched_roots: Arc<RwLock<WatchedRoots>>,
     debounce: Duration,
     mut refresh: F,
 ) where
@@ -192,13 +200,13 @@ fn run_event_loop<F>(
 
 fn collect_affected(
     result: notify::Result<Event>,
-    watched_roots: &RwLock<BTreeMap<AgentPlatform, PathBuf>>,
+    watched_roots: &RwLock<WatchedRoots>,
     affected: &mut BTreeSet<AgentPlatform>,
 ) {
     match result {
         Ok(event) => {
             let roots = watched_roots.read();
-            for (platform, root) in roots.iter() {
+            for ((platform, _scope), root) in roots.iter() {
                 if event.paths.iter().any(|path| path.starts_with(root)) {
                     affected.insert(*platform);
                 }
@@ -247,8 +255,18 @@ mod tests {
     #[test]
     fn coalesces_events_and_routes_them_to_the_owning_platform() {
         let roots = Arc::new(RwLock::new(BTreeMap::from([
-            (AgentPlatform::Claude, PathBuf::from("/tmp/claude-agents")),
-            (AgentPlatform::Codex, PathBuf::from("/tmp/codex-agents")),
+            (
+                (AgentPlatform::Claude, DirectoryScope::Personal),
+                PathBuf::from("/tmp/claude-agents"),
+            ),
+            (
+                (AgentPlatform::Codex, DirectoryScope::Personal),
+                PathBuf::from("/tmp/codex-agents"),
+            ),
+            (
+                (AgentPlatform::Codex, DirectoryScope::Project),
+                PathBuf::from("/tmp/project/.codex/agents"),
+            ),
         ])));
         let (sender, receiver) = mpsc::channel();
         sender
@@ -262,9 +280,9 @@ mod tests {
             ))
             .expect("second event sends");
         sender
-            .send(Ok(
-                Event::new(EventKind::Any).add_path(PathBuf::from("/tmp/codex-agents/one.toml"))
-            ))
+            .send(Ok(Event::new(EventKind::Any).add_path(PathBuf::from(
+                "/tmp/project/.codex/agents/one.toml",
+            ))))
             .expect("third event sends");
         drop(sender);
 

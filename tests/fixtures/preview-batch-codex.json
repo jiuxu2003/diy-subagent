@@ -4,6 +4,7 @@
   "targets": [
     {
       "platform": "codex",
+      "scope": "personal",
       "targetPath": "~/.codex/agents/explorer.toml",
       "nativeFormat": "toml",
       "nativeContent": "name = \"explorer\"\n",

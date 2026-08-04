@@ -40,7 +40,7 @@ const draft: AgentDraft = {
 };
 
 const targets: TargetSelection[] = [
-  { platform: "claude", conflictAction: "fail" },
+  { platform: "claude", scope: "personal", conflictAction: "fail" },
 ];
 
 type CodexConfig = Extract<PlatformOverride, { platform: "codex" }>["config"];
@@ -66,7 +66,7 @@ function codexDraftWith(config: Partial<CodexConfig>): AgentDraft {
 const codexDraft = codexDraftWith({});
 
 const codexTargets: TargetSelection[] = [
-  { platform: "codex", conflictAction: "fail" },
+  { platform: "codex", scope: "personal", conflictAction: "fail" },
 ];
 
 const modelList = {
@@ -174,7 +174,7 @@ describe("StructuredEditor", () => {
     });
     expect(callbacks.onTargetsChange).toHaveBeenCalledWith([
       ...targets,
-      { platform: "codex", conflictAction: "fail" },
+      { platform: "codex", scope: "personal", conflictAction: "fail" },
     ]);
   });
 

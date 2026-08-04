@@ -5,6 +5,7 @@ import type {
   AgentDraft,
   AgentPlatform,
   ConflictAction,
+  DirectoryScope,
   PlatformOverride,
   TargetSelection,
 } from "../../../contracts";
@@ -20,6 +21,7 @@ import { HelpTip } from "../../../components/ui/Tooltip";
 import { Pill } from "../../../components/ui/Pill";
 import { cn } from "../../../lib/formatting/cn";
 import { platformLabel } from "../../../lib/formatting/platform";
+import { useProjectContext } from "../../settings/hooks/useProjectContext";
 import { useCodexModels } from "../hooks/useCodexModels";
 
 interface StructuredEditorProps {
@@ -406,7 +408,10 @@ function PlatformTarget({
         },
       });
     }
-    onTargetsChange([...targets, { platform, conflictAction: "fail" }]);
+    onTargetsChange([
+      ...targets,
+      { platform, scope: "personal", conflictAction: "fail" },
+    ]);
   };
 
   return (
@@ -435,21 +440,39 @@ function PlatformTarget({
         </div>
         {selected
           ? (
-            <Select
-              aria-label={`${platformLabel(platform)} 冲突策略`}
-              className="w-44"
-              onValueChange={(next) => {
-                onTargetsChange(
-                  targets.map((target) =>
-                    target.platform === platform
-                      ? { ...target, conflictAction: next as ConflictAction }
-                      : target
-                  ),
-                );
-              }}
-              options={conflictActionOptions}
-              value={selected.conflictAction}
-            />
+            <div className="flex items-center gap-2">
+              {platform === "codex"
+                ? (
+                  <CodexScopeSelect
+                    onValueChange={(next) => {
+                      onTargetsChange(
+                        targets.map((target) =>
+                          target.platform === platform
+                            ? { ...target, scope: next }
+                            : target
+                        ),
+                      );
+                    }}
+                    value={selected.scope}
+                  />
+                )
+                : null}
+              <Select
+                aria-label={`${platformLabel(platform)} 冲突策略`}
+                className="w-44"
+                onValueChange={(next) => {
+                  onTargetsChange(
+                    targets.map((target) =>
+                      target.platform === platform
+                        ? { ...target, conflictAction: next as ConflictAction }
+                        : target
+                    ),
+                  );
+                }}
+                options={conflictActionOptions}
+                value={selected.conflictAction}
+              />
+            </div>
           )
           : null}
       </div>
@@ -464,6 +487,40 @@ function PlatformTarget({
         )
         : null}
     </div>
+  );
+}
+
+/**
+ * Install-location choice for Codex: the personal `~/.codex/agents` root or
+ * the current project's `.codex/agents`. The project option only appears
+ * once a current project is selected in settings; a stale `project` value
+ * (project cleared while editing) stays selectable so the preview can
+ * surface the actionable backend error instead of silently rewriting the
+ * selection.
+ */
+function CodexScopeSelect({
+  value,
+  onValueChange,
+}: {
+  value: DirectoryScope;
+  onValueChange: (next: DirectoryScope) => void;
+}) {
+  const context = useProjectContext();
+  const hasProject = Boolean(context.data?.currentProjectRoot);
+  const options = [{ value: "personal", label: "安装到个人目录" }];
+  if (hasProject || value === "project") {
+    options.push({ value: "project", label: "安装到当前项目" });
+  }
+  return (
+    <Select
+      aria-label="Codex 安装位置"
+      className="w-44"
+      onValueChange={(next) => {
+        onValueChange(next as DirectoryScope);
+      }}
+      options={options}
+      value={value}
+    />
   );
 }
 

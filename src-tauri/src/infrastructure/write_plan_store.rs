@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        agents::{AgentPlatform, ConflictAction, SourceRevision, WritePlanToken},
+        agents::{AgentPlatform, ConflictAction, DirectoryScope, SourceRevision, WritePlanToken},
         ports::Clock,
     },
     error::{AppError, AppErrorKind, RecoveryAction},
@@ -16,6 +16,7 @@ const WRITE_PLAN_TTL_MS: i64 = 10 * 60 * 1_000;
 #[derive(Debug, Clone)]
 pub struct StoredTargetPlan {
     pub platform: AgentPlatform,
+    pub scope: DirectoryScope,
     pub root: PathBuf,
     pub target: PathBuf,
     pub rendered_bytes: Vec<u8>,

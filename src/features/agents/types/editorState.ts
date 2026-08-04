@@ -68,7 +68,8 @@ export function createInitialEditorState(draft: AgentDraft): AgentEditorState {
     draft,
     targets: targetPlatforms.map((platform) => ({
       platform,
-      conflictAction: "fail",
+      scope: "personal" as const,
+      conflictAction: "fail" as const,
     })),
     error: null,
   };

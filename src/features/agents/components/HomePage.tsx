@@ -173,6 +173,9 @@ function AgentSourceCard({
 					<h2 className="truncate font-mono text-lg font-semibold">
 						{source.logicalName}
 					</h2>
+					{source.scope === "project" ? (
+						<Pill tone="neutral">项目</Pill>
+					) : null}
 					{statusPill ? (
 						<Pill tone={statusPill.tone}>{statusPill.label}</Pill>
 					) : null}

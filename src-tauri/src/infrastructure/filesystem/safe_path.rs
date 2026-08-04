@@ -105,18 +105,6 @@ pub fn resolve_existing_regular_file(root: &Path, target: &Path) -> Result<PathB
     Ok(canonical_target)
 }
 
-pub fn safe_path_label(path: &Path, home: &Path) -> String {
-    if let Ok(relative) = path.strip_prefix(home) {
-        return PathBuf::from("~")
-            .join(relative)
-            .to_string_lossy()
-            .into_owned();
-    }
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "<configured-directory>".to_owned())
-}
-
 fn map_path_inspection_error(source: std::io::Error, message: &str) -> AppError {
     match source.kind() {
         std::io::ErrorKind::NotFound => {

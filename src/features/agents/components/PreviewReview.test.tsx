@@ -11,6 +11,7 @@ const preview: PreviewBatch = {
   targets: [
     {
       platform: "claude",
+      scope: "personal",
       targetPath: "~/.claude/agents/test-agent.md",
       nativeFormat: "markdownYaml",
       nativeContent: "---\nname: test-agent\n---",
@@ -27,7 +28,7 @@ const preview: PreviewBatch = {
 };
 
 const targets: TargetSelection[] = [
-  { platform: "claude", conflictAction: "fail" },
+  { platform: "claude", scope: "personal", conflictAction: "fail" },
 ];
 
 describe("PreviewReview", () => {

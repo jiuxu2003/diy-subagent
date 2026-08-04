@@ -7,6 +7,7 @@ use crate::{
         ValidationIssue, WritePlanToken,
     },
     error::{AppError, RecoveryAction},
+    infrastructure::paths::ProjectContext,
     services::{ImportAgentResult, InventoryScan, ModelList, NativeAgentContent},
 };
 
@@ -36,6 +37,34 @@ impl IpcErrorDto {
 #[serde(rename_all = "camelCase")]
 pub struct PlatformRequestDto {
     pub platform: AgentPlatform,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProjectRootRequestDto {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectContextDto {
+    pub current_project_root: Option<String>,
+    pub recent_project_roots: Vec<String>,
+}
+
+impl From<ProjectContext> for ProjectContextDto {
+    fn from(value: ProjectContext) -> Self {
+        Self {
+            current_project_root: value
+                .current_project_root
+                .map(|path| path.to_string_lossy().into_owned()),
+            recent_project_roots: value
+                .recent_project_roots
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -286,6 +315,7 @@ mod tests {
     fn platform_directory_matches_the_shared_frontend_fixture() {
         let directory = PlatformDirectory {
             platform: AgentPlatform::Claude,
+            scope: crate::domain::agents::DirectoryScope::Personal,
             absolute_path: "/Users/example/.claude/agents".to_owned(),
             source: crate::domain::agents::DirectorySource::Default,
             availability: crate::domain::agents::DirectoryAvailability::Missing,
@@ -309,6 +339,7 @@ mod tests {
             expires_at_ms: 1_753_000_600_000,
             targets: vec![PreviewTarget {
                 platform: AgentPlatform::Codex,
+                scope: crate::domain::agents::DirectoryScope::Personal,
                 target_path: "~/.codex/agents/explorer.toml".to_owned(),
                 native_format: NativeFormat::Toml,
                 native_content: "name = \"explorer\"\n".to_owned(),
@@ -337,6 +368,39 @@ mod tests {
         .expect("shared preview fixture parses");
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn project_context_matches_the_shared_frontend_fixture() {
+        let dto = ProjectContextDto::from(ProjectContext {
+            current_project_root: Some(std::path::PathBuf::from(
+                "/Users/example/workspace/demo-project",
+            )),
+            recent_project_roots: vec![
+                std::path::PathBuf::from("/Users/example/workspace/demo-project"),
+                std::path::PathBuf::from("/Users/example/workspace/older-project"),
+            ],
+        });
+        let actual = serde_json::to_value(dto).expect("project context serializes");
+        let expected: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/project-context.json"))
+                .expect("shared project context fixture parses");
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn target_selection_defaults_to_the_personal_scope() {
+        let selection: TargetSelection = serde_json::from_value(serde_json::json!({
+            "platform": "codex",
+            "conflictAction": "fail"
+        }))
+        .expect("scope-less selection deserializes");
+
+        assert_eq!(
+            selection.scope,
+            crate::domain::agents::DirectoryScope::Personal
+        );
     }
 
     #[test]

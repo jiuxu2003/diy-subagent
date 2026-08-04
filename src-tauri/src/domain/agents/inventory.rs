@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::AgentPlatform;
+use super::{AgentPlatform, DirectoryScope};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -30,6 +30,7 @@ pub enum OwnershipStatus {
 pub struct DiscoveredAgent {
     pub source_id: SourceId,
     pub platform: AgentPlatform,
+    pub scope: DirectoryScope,
     pub logical_name: String,
     pub description: Option<String>,
     pub revision: SourceRevision,

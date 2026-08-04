@@ -30,6 +30,8 @@ import {
 	previewAgentDeleteRequestSchema,
 	type PreviewBatch,
 	previewBatchSchema,
+	type ProjectContext,
+	projectContextSchema,
 	type SavePersonalTemplateRequest,
 	savePersonalTemplateRequestSchema,
 	type TargetSelection,
@@ -96,6 +98,24 @@ export const appIpc = {
 		return call("reset_platform_directory", platformDirectorySchema, {
 			request: { platform: agentPlatformSchema.parse(platform) },
 		});
+	},
+
+	getProjectContext(): Promise<ProjectContext> {
+		return call("get_project_context", projectContextSchema);
+	},
+
+	chooseProjectRoot(): Promise<ProjectContext> {
+		return call("choose_project_root", projectContextSchema);
+	},
+
+	setProjectRoot(path: string): Promise<ProjectContext> {
+		return call("set_project_root", projectContextSchema, {
+			request: { path },
+		});
+	},
+
+	clearProjectRoot(): Promise<ProjectContext> {
+		return call("clear_project_root", projectContextSchema);
 	},
 
 	listTemplates(): Promise<TemplateSummary[]> {

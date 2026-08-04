@@ -12,6 +12,11 @@ use crate::{
 };
 
 const INITIAL_MIGRATION: &str = include_str!("../../../migrations/0001_initial.sql");
+const PROJECT_ROOTS_MIGRATION: &str = include_str!("../../../migrations/0002_project_roots.sql");
+const SUPPORTED_VERSION: i64 = 2;
+
+/// Keep the recent-project list short enough for a settings-page pill row.
+const RECENT_PROJECT_LIMIT: i64 = 10;
 
 pub struct Database {
     connection: Mutex<Connection>,
@@ -74,11 +79,17 @@ impl Database {
             .map_err(|source| {
                 AppError::new(AppErrorKind::Database, "无法配置数据库连接。").with_source(source)
             })?;
-        let version: i64 = connection
+        let mut version: i64 = connection
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|source| {
                 AppError::new(AppErrorKind::Migration, "无法读取数据库版本。").with_source(source)
             })?;
+        if version > SUPPORTED_VERSION {
+            return Err(AppError::new(
+                AppErrorKind::Migration,
+                format!("不支持的数据库版本：{version}。"),
+            ));
+        }
         if version == 0 {
             connection
                 .execute_batch(INITIAL_MIGRATION)
@@ -86,11 +97,14 @@ impl Database {
                     AppError::new(AppErrorKind::Migration, "数据库初始化迁移失败。")
                         .with_source(source)
                 })?;
-        } else if version != 1 {
-            return Err(AppError::new(
-                AppErrorKind::Migration,
-                format!("不支持的数据库版本：{version}。"),
-            ));
+            version = 1;
+        }
+        if version == 1 {
+            connection
+                .execute_batch(PROJECT_ROOTS_MIGRATION)
+                .map_err(|source| {
+                    AppError::new(AppErrorKind::Migration, "项目目录迁移失败。").with_source(source)
+                })?;
         }
         Ok(Self {
             connection: Mutex::new(connection),
@@ -157,6 +171,89 @@ impl Database {
                 AppError::new(AppErrorKind::Database, "重置平台目录设置失败。").with_source(source)
             })?;
         Ok(())
+    }
+
+    pub fn current_project_root(&self) -> Result<Option<PathBuf>, AppError> {
+        let connection = self.connection.lock();
+        let value = connection
+            .query_row(
+                "SELECT path FROM project_roots WHERE is_current = 1
+                 ORDER BY last_used_at_ms DESC LIMIT 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "读取当前项目设置失败。").with_source(source)
+            })?;
+        Ok(value.map(PathBuf::from))
+    }
+
+    pub fn set_current_project_root(&self, path: &Path, now_ms: i64) -> Result<(), AppError> {
+        let path = path.to_str().ok_or_else(|| {
+            AppError::new(AppErrorKind::Validation, "所选项目无法表示为 UTF-8 路径。")
+        })?;
+        let mut connection = self.connection.lock();
+        let transaction = connection.transaction().map_err(|source| {
+            AppError::new(AppErrorKind::Database, "保存当前项目设置失败。").with_source(source)
+        })?;
+        let apply = |transaction: &rusqlite::Transaction<'_>| -> rusqlite::Result<()> {
+            transaction.execute("UPDATE project_roots SET is_current = 0", [])?;
+            transaction.execute(
+                "INSERT INTO project_roots (path, is_current, last_used_at_ms)
+                 VALUES (?1, 1, ?2)
+                 ON CONFLICT(path) DO UPDATE SET
+                   is_current = 1,
+                   last_used_at_ms = excluded.last_used_at_ms",
+                params![path, now_ms],
+            )?;
+            transaction.execute(
+                "DELETE FROM project_roots WHERE path NOT IN (
+                   SELECT path FROM project_roots
+                   ORDER BY last_used_at_ms DESC LIMIT ?1
+                 )",
+                params![RECENT_PROJECT_LIMIT],
+            )?;
+            Ok(())
+        };
+        apply(&transaction).map_err(|source| {
+            AppError::new(AppErrorKind::Database, "保存当前项目设置失败。").with_source(source)
+        })?;
+        transaction.commit().map_err(|source| {
+            AppError::new(AppErrorKind::Database, "保存当前项目设置失败。").with_source(source)
+        })
+    }
+
+    pub fn clear_current_project_root(&self) -> Result<(), AppError> {
+        let connection = self.connection.lock();
+        connection
+            .execute("UPDATE project_roots SET is_current = 0", [])
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "清除当前项目设置失败。").with_source(source)
+            })?;
+        Ok(())
+    }
+
+    pub fn recent_project_roots(&self) -> Result<Vec<PathBuf>, AppError> {
+        let connection = self.connection.lock();
+        let mut statement = connection
+            .prepare(
+                "SELECT path FROM project_roots
+                 ORDER BY last_used_at_ms DESC, path ASC LIMIT ?1",
+            )
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "读取最近项目列表失败。").with_source(source)
+            })?;
+        let rows = statement
+            .query_map(params![RECENT_PROJECT_LIMIT], |row| row.get::<_, String>(0))
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "读取最近项目列表失败。").with_source(source)
+            })?;
+        rows.map(|row| row.map(PathBuf::from))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|source| {
+                AppError::new(AppErrorKind::Database, "解析最近项目列表失败。").with_source(source)
+            })
     }
 
     pub fn record_import(&self, record: ImportedSourceRecord<'_>) -> Result<(), AppError> {
