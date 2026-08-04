@@ -15,9 +15,9 @@ use crate::{
     domain::{
         agents::{
             validate_agent_draft, AgentDraft, AgentPlatform, BatchCommitResult, ConflictAction,
-            DeleteAgentPreview, DeleteAgentResult, DeletePlanToken, DiscoveredAgent,
-            DraftProvenance, InventoryGroup, NativeFormat, OwnershipStatus, ParseStatus,
-            PlatformDirectory, PreviewBatch, PreviewTarget, SourceId, SourceRevision,
+            DeleteAgentPreview, DeleteAgentResult, DeletePlanToken, DirectoryScope,
+            DiscoveredAgent, DraftProvenance, InventoryGroup, NativeFormat, OwnershipStatus,
+            ParseStatus, PlatformDirectory, PreviewBatch, PreviewTarget, SourceId, SourceRevision,
             TargetSelection, ValidationSeverity, WritePlanToken,
         },
         ports::Clock,
@@ -28,7 +28,7 @@ use crate::{
         delete_plan_store::{DeletePlanStore, StoredDeletePlan},
         filesystem::{
             content_revision, ensure_safe_root, hash_bytes, hash_path,
-            resolve_existing_regular_file, safe_path_label, write_atomic,
+            resolve_existing_regular_file, write_atomic,
         },
         paths::PlatformPathResolver,
         source_registry::{RegisteredSource, SourceRegistry},
@@ -133,108 +133,112 @@ impl AgentApplicationService {
         let mut registered = Vec::new();
 
         for platform in platforms.iter().copied() {
-            let root = self.paths.root_path(platform)?;
-            if !root.exists() {
-                continue;
-            }
-            ensure_safe_root(&root)?;
             let adapter = self.adapters.get(platform);
             let adapter_platform = adapter.platform();
-            for entry in WalkDir::new(&root)
-                .min_depth(1)
-                .max_depth(16)
-                .follow_links(false)
-            {
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        tracing::warn!(
-                            platform = %platform,
-                            error_kind = ?error.io_error().map(std::io::Error::kind),
-                            "inventory entry could not be inspected"
-                        );
-                        continue;
-                    }
-                };
-                if !entry.file_type().is_file()
-                    || entry.path().extension().and_then(|value| value.to_str())
-                        != Some(adapter_platform.extension())
-                {
+            for (scope, root) in self.paths.scoped_roots(platform)? {
+                if !root.exists() {
                     continue;
                 }
-                let path = entry.path().to_path_buf();
-                let path_hash = hash_path(&path)?;
-                let source_id = SourceId(format!("src_{}", &path_hash[..24]));
-                let path_label = safe_path_label(&path, self.paths.home_dir());
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        let revision = content_revision(&bytes);
-                        let parse = adapter.parse(
-                            &bytes,
-                            path.file_name()
-                                .and_then(|value| value.to_str())
-                                .unwrap_or("agent"),
-                        );
-                        let (logical_name, description, parse_status, error_code) = match parse {
-                            Ok(parsed) => (
-                                parsed.draft.logical_name,
-                                Some(parsed.draft.description),
-                                if parsed.editable {
-                                    ParseStatus::Valid
-                                } else {
-                                    ParseStatus::ReadOnlyUnsupported
-                                },
-                                None,
-                            ),
-                            Err(error) => (
-                                file_stem_or_unknown(&path),
-                                None,
-                                ParseStatus::Invalid,
-                                Some(error.code().to_owned()),
-                            ),
-                        };
-                        discovered.push(DiscoveredAgent {
-                            source_id: source_id.clone(),
-                            platform: adapter_platform,
-                            logical_name,
-                            description,
-                            revision: revision.clone(),
-                            path_label,
-                            parse_status,
-                            ownership: if imported.contains(&path_hash) {
-                                OwnershipStatus::Imported
-                            } else {
-                                OwnershipStatus::External
-                            },
-                            error_code,
-                            compatibility_exposure: false,
-                        });
-                        registered.push(RegisteredSource {
-                            id: source_id,
-                            platform: adapter_platform,
-                            path,
-                            revision,
-                        });
+                ensure_safe_root(&root)?;
+                for entry in WalkDir::new(&root)
+                    .min_depth(1)
+                    .max_depth(16)
+                    .follow_links(false)
+                {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            tracing::warn!(
+                                platform = %platform,
+                                error_kind = ?error.io_error().map(std::io::Error::kind),
+                                "inventory entry could not be inspected"
+                            );
+                            continue;
+                        }
+                    };
+                    if !entry.file_type().is_file()
+                        || entry.path().extension().and_then(|value| value.to_str())
+                            != Some(adapter_platform.extension())
+                    {
+                        continue;
                     }
-                    Err(error) => {
-                        discovered.push(DiscoveredAgent {
-                            source_id,
-                            platform: adapter_platform,
-                            logical_name: file_stem_or_unknown(&path),
-                            description: None,
-                            revision: SourceRevision("unreadable".to_owned()),
-                            path_label,
-                            parse_status: ParseStatus::Invalid,
-                            ownership: OwnershipStatus::External,
-                            error_code: Some(
-                                if error.kind() == std::io::ErrorKind::PermissionDenied {
-                                    "agent.permission_denied".to_owned()
+                    let path = entry.path().to_path_buf();
+                    let path_hash = hash_path(&path)?;
+                    let source_id = SourceId(format!("src_{}", &path_hash[..24]));
+                    let path_label = self.paths.path_label(&path);
+                    match std::fs::read(&path) {
+                        Ok(bytes) => {
+                            let revision = content_revision(&bytes);
+                            let parse = adapter.parse(
+                                &bytes,
+                                path.file_name()
+                                    .and_then(|value| value.to_str())
+                                    .unwrap_or("agent"),
+                            );
+                            let (logical_name, description, parse_status, error_code) = match parse
+                            {
+                                Ok(parsed) => (
+                                    parsed.draft.logical_name,
+                                    Some(parsed.draft.description),
+                                    if parsed.editable {
+                                        ParseStatus::Valid
+                                    } else {
+                                        ParseStatus::ReadOnlyUnsupported
+                                    },
+                                    None,
+                                ),
+                                Err(error) => (
+                                    file_stem_or_unknown(&path),
+                                    None,
+                                    ParseStatus::Invalid,
+                                    Some(error.code().to_owned()),
+                                ),
+                            };
+                            discovered.push(DiscoveredAgent {
+                                source_id: source_id.clone(),
+                                platform: adapter_platform,
+                                scope,
+                                logical_name,
+                                description,
+                                revision: revision.clone(),
+                                path_label,
+                                parse_status,
+                                ownership: if imported.contains(&path_hash) {
+                                    OwnershipStatus::Imported
                                 } else {
-                                    "agent.discovery_failed".to_owned()
+                                    OwnershipStatus::External
                                 },
-                            ),
-                            compatibility_exposure: false,
-                        });
+                                error_code,
+                                compatibility_exposure: false,
+                            });
+                            registered.push(RegisteredSource {
+                                id: source_id,
+                                platform: adapter_platform,
+                                path,
+                                revision,
+                            });
+                        }
+                        Err(error) => {
+                            discovered.push(DiscoveredAgent {
+                                source_id,
+                                platform: adapter_platform,
+                                scope,
+                                logical_name: file_stem_or_unknown(&path),
+                                description: None,
+                                revision: SourceRevision("unreadable".to_owned()),
+                                path_label,
+                                parse_status: ParseStatus::Invalid,
+                                ownership: OwnershipStatus::External,
+                                error_code: Some(
+                                    if error.kind() == std::io::ErrorKind::PermissionDenied {
+                                        "agent.permission_denied".to_owned()
+                                    } else {
+                                        "agent.discovery_failed".to_owned()
+                                    },
+                                ),
+                                compatibility_exposure: false,
+                            });
+                        }
                     }
                 }
             }
@@ -284,7 +288,7 @@ impl AgentApplicationService {
             platform: source.platform,
             native_format: self.adapters.get(source.platform).native_format(),
             content,
-            path_label: safe_path_label(&source.path, self.paths.home_dir()),
+            path_label: self.paths.path_label(&source.path),
             revision,
         })
     }
@@ -373,7 +377,9 @@ impl AgentApplicationService {
             .with_recovery(RecoveryAction::Refresh)
             .with_source(error)
         })?;
-        let root = self.paths.root_path(source.platform)?;
+        let (scope, root) = self
+            .paths
+            .owning_scoped_root(source.platform, &source.path)?;
         let resolved = resolve_existing_regular_file(&root, &source.path)
             .map_err(map_delete_preview_path_error)?;
         let bytes = std::fs::read(&resolved).map_err(map_delete_preview_read_error)?;
@@ -388,6 +394,7 @@ impl AgentApplicationService {
         let plan = StoredDeletePlan {
             source_id: source.id.clone(),
             platform: source.platform,
+            scope,
             root,
             target: source.path.clone(),
             expected_revision: current_revision.clone(),
@@ -398,7 +405,7 @@ impl AgentApplicationService {
             operation = "preview_agent_delete",
             platform = %source.platform,
             source_id = %source.id.0,
-            path_label = %safe_path_label(&source.path, self.paths.home_dir()),
+            path_label = %self.paths.path_label(&source.path),
             outcome = "ready",
             "native agent delete preview created"
         );
@@ -407,7 +414,7 @@ impl AgentApplicationService {
             expires_at_ms,
             source_id: source.id,
             platform: source.platform,
-            target_path_label: safe_path_label(&source.path, self.paths.home_dir()),
+            target_path_label: self.paths.path_label(&source.path),
             current_revision,
         })
     }
@@ -472,12 +479,18 @@ impl AgentApplicationService {
                 "至少选择一个目标平台。",
             ));
         }
-        let mut seen_platforms = BTreeSet::new();
+        let mut seen_targets = BTreeSet::new();
         for target in &targets {
-            if !seen_platforms.insert(target.platform) {
+            if target.scope == DirectoryScope::Project && target.platform != AgentPlatform::Codex {
                 return Err(AppError::new(
                     AppErrorKind::Validation,
-                    "同一目标平台只能选择一次。",
+                    "项目作用域目前仅支持 Codex。",
+                ));
+            }
+            if !seen_targets.insert((target.platform, target.scope)) {
+                return Err(AppError::new(
+                    AppErrorKind::Validation,
+                    "同一目标平台的同一作用域只能选择一次。",
                 ));
             }
         }
@@ -503,13 +516,28 @@ impl AgentApplicationService {
             {
                 return Err(AppError::validation(validation_issues));
             }
-            let root = self.paths.root_path(selection.platform)?;
-            if root.exists() {
-                ensure_safe_root(&root)?;
-            }
             let is_source_update = imported_source
                 .as_ref()
                 .is_some_and(|source| source.platform == selection.platform);
+            // A first-version write-back targets the file it was imported
+            // from, so its scope is derived from the owning root rather
+            // than from the selection.
+            let (scope, root) = if is_source_update {
+                let source = imported_source
+                    .as_ref()
+                    .ok_or_else(|| AppError::new(AppErrorKind::Internal, "导入来源状态不一致。"))?;
+                self.paths
+                    .owning_scoped_root(selection.platform, &source.path)?
+            } else {
+                (
+                    selection.scope,
+                    self.paths
+                        .root_path_scoped(selection.platform, selection.scope)?,
+                )
+            };
+            if root.exists() {
+                ensure_safe_root(&root)?;
+            }
             let target_path = if is_source_update {
                 let source = imported_source
                     .as_ref()
@@ -578,7 +606,8 @@ impl AgentApplicationService {
                     || selection.conflict_action == ConflictAction::ReplaceAfterBackup);
             preview_targets.push(PreviewTarget {
                 platform: selection.platform,
-                target_path: safe_path_label(&target_path, self.paths.home_dir()),
+                scope,
+                target_path: self.paths.path_label(&target_path),
                 native_format: rendered.native_format,
                 native_content: proposed.clone(),
                 unified_diff: unified_diff(&current, &proposed),
@@ -591,6 +620,7 @@ impl AgentApplicationService {
             });
             stored_targets.push(StoredTargetPlan {
                 platform: selection.platform,
+                scope,
                 root,
                 target: target_path,
                 rendered_bytes: rendered.bytes,
@@ -669,10 +699,12 @@ fn group_inventory(discovered: Vec<DiscoveredAgent>) -> Vec<InventoryGroup> {
     grouped
         .into_iter()
         .map(|(logical_name, sources)| {
-            let mut counts = BTreeMap::<AgentPlatform, usize>::new();
+            // Cross-scope variants of the same logical agent are normal;
+            // only duplicates inside one (platform, scope) root conflict.
+            let mut counts = BTreeMap::<(AgentPlatform, DirectoryScope), usize>::new();
             for source in &sources {
                 if !source.compatibility_exposure {
-                    *counts.entry(source.platform).or_default() += 1;
+                    *counts.entry((source.platform, source.scope)).or_default() += 1;
                 }
             }
             let has_conflict = counts.values().any(|count| *count > 1);
@@ -690,8 +722,11 @@ fn inventory_revision(discovered: &[DiscoveredAgent]) -> String {
         .iter()
         .map(|source| {
             format!(
-                "{}:{}:{}",
-                source.source_id.0, source.platform, source.revision.0
+                "{}:{}:{}:{}",
+                source.source_id.0,
+                source.platform,
+                source.scope.as_str(),
+                source.revision.0
             )
         })
         .collect::<Vec<_>>()
@@ -841,12 +876,21 @@ mod tests {
         }
 
         fn write_native_agent(&self, draft: &AgentDraft, platform: AgentPlatform) -> PathBuf {
+            self.write_native_agent_scoped(draft, platform, DirectoryScope::Personal)
+        }
+
+        fn write_native_agent_scoped(
+            &self,
+            draft: &AgentDraft,
+            platform: AgentPlatform,
+            scope: DirectoryScope,
+        ) -> PathBuf {
             let adapter = self.service.adapters.get(platform);
             let rendered = adapter.render(draft, None).expect("native agent renders");
             let root = self
                 .service
                 .paths
-                .root_path(platform)
+                .root_path_scoped(platform, scope)
                 .expect("platform root resolves");
             std::fs::create_dir_all(&root).expect("platform root creates");
             let path = root.join(rendered.file_name);
@@ -896,6 +940,7 @@ mod tests {
                 draft,
                 vec![TargetSelection {
                     platform: AgentPlatform::Codex,
+                    scope: DirectoryScope::Personal,
                     conflict_action: ConflictAction::Fail,
                 }],
             )
@@ -917,6 +962,178 @@ mod tests {
             .find(|source| source.platform == platform)
             .cloned()
             .expect("platform source is discovered")
+    }
+
+    #[test]
+    fn project_scope_scan_install_and_delete_round_trip() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let project = temporary.path().join("workspace/demo-project");
+        std::fs::create_dir_all(&project).expect("project root creates");
+        harness
+            .service
+            .paths
+            .set_current_project(&project)
+            .expect("current project persists");
+
+        // Install into the project scope.
+        let preview = harness
+            .service
+            .preview_agent_install(
+                sample_draft(),
+                vec![TargetSelection {
+                    platform: AgentPlatform::Codex,
+                    scope: DirectoryScope::Project,
+                    conflict_action: ConflictAction::Fail,
+                }],
+            )
+            .expect("project-scope preview succeeds");
+        assert_eq!(preview.targets.len(), 1);
+        assert_eq!(preview.targets[0].scope, DirectoryScope::Project);
+        assert_eq!(
+            preview.targets[0].target_path,
+            "demo-project/.codex/agents/test-agent.toml"
+        );
+        harness
+            .service
+            .commit_agent_install(&preview.token)
+            .expect("project-scope batch commits");
+        assert!(project.join(".codex/agents/test-agent.toml").is_file());
+
+        // The scan reports the project source with its scope.
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scan succeeds");
+        let source = discovered_source(&scan, AgentPlatform::Codex);
+        assert_eq!(source.scope, DirectoryScope::Project);
+        assert_eq!(
+            source.path_label,
+            "demo-project/.codex/agents/test-agent.toml"
+        );
+
+        // Delete resolves the project root as the owning root.
+        let delete_preview = harness
+            .service
+            .preview_agent_delete(&source.source_id.0, &source.revision)
+            .expect("project-scope delete preview succeeds");
+        harness
+            .service
+            .commit_agent_delete(&delete_preview.token)
+            .expect("project-scope delete commits");
+        assert!(!project.join(".codex/agents/test-agent.toml").exists());
+    }
+
+    #[test]
+    fn personal_and_project_sources_with_the_same_name_do_not_conflict() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let project = temporary.path().join("demo-project");
+        std::fs::create_dir_all(&project).expect("project root creates");
+        harness
+            .service
+            .paths
+            .set_current_project(&project)
+            .expect("current project persists");
+        let draft = sample_draft();
+        harness.write_native_agent(&draft, AgentPlatform::Codex);
+        harness.write_native_agent_scoped(&draft, AgentPlatform::Codex, DirectoryScope::Project);
+
+        let scan = harness
+            .service
+            .scan_installed_agents(None)
+            .expect("inventory scan succeeds");
+
+        let group = scan
+            .groups
+            .iter()
+            .find(|group| group.logical_name == "test-agent")
+            .expect("logical agent group exists");
+        assert_eq!(group.sources.len(), 2);
+        assert!(!group.has_conflict);
+        assert_eq!(
+            group
+                .sources
+                .iter()
+                .filter(|source| source.scope == DirectoryScope::Project)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn project_scope_preview_requires_codex_and_a_current_project() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+
+        let no_project_error = harness
+            .service
+            .preview_agent_install(
+                sample_draft(),
+                vec![TargetSelection {
+                    platform: AgentPlatform::Codex,
+                    scope: DirectoryScope::Project,
+                    conflict_action: ConflictAction::Fail,
+                }],
+            )
+            .expect_err("project scope without a current project is rejected");
+        assert_eq!(no_project_error.kind, AppErrorKind::Validation);
+
+        let platform_error = harness
+            .service
+            .preview_agent_install(
+                sample_draft(),
+                vec![TargetSelection {
+                    platform: AgentPlatform::Claude,
+                    scope: DirectoryScope::Project,
+                    conflict_action: ConflictAction::Fail,
+                }],
+            )
+            .expect_err("project scope is Codex-only for now");
+        assert_eq!(platform_error.kind, AppErrorKind::Validation);
+    }
+
+    #[test]
+    fn switching_the_current_project_invalidates_a_project_scope_plan() {
+        let temporary = tempdir().expect("temporary directory creates");
+        let harness = TestHarness::new(&temporary);
+        let first_project = temporary.path().join("first-project");
+        let second_project = temporary.path().join("second-project");
+        std::fs::create_dir_all(&first_project).expect("first project creates");
+        std::fs::create_dir_all(&second_project).expect("second project creates");
+        harness
+            .service
+            .paths
+            .set_current_project(&first_project)
+            .expect("first project persists");
+
+        let preview = harness
+            .service
+            .preview_agent_install(
+                sample_draft(),
+                vec![TargetSelection {
+                    platform: AgentPlatform::Codex,
+                    scope: DirectoryScope::Project,
+                    conflict_action: ConflictAction::Fail,
+                }],
+            )
+            .expect("project-scope preview succeeds");
+        harness
+            .service
+            .paths
+            .set_current_project(&second_project)
+            .expect("second project persists");
+
+        let error = harness
+            .service
+            .commit_agent_install(&preview.token)
+            .expect_err("project change blocks the stale plan");
+
+        assert_eq!(error.kind, AppErrorKind::PreviewInvalid);
+        assert!(!first_project.join(".codex/agents/test-agent.toml").exists());
+        assert!(!second_project
+            .join(".codex/agents/test-agent.toml")
+            .exists());
     }
 
     #[test]
@@ -1307,6 +1524,7 @@ mod tests {
                 imported.draft,
                 vec![TargetSelection {
                     platform: AgentPlatform::Claude,
+                    scope: DirectoryScope::Personal,
                     conflict_action: ConflictAction::Fail,
                 }],
             )
@@ -1337,6 +1555,7 @@ mod tests {
                 imported.draft,
                 vec![TargetSelection {
                     platform: AgentPlatform::Codex,
+                    scope: DirectoryScope::Personal,
                     conflict_action: ConflictAction::Fail,
                 }],
             )
@@ -1432,6 +1651,7 @@ mod tests {
             .into_iter()
             .map(|platform| TargetSelection {
                 platform,
+                scope: DirectoryScope::Personal,
                 conflict_action: ConflictAction::Fail,
             })
             .collect();

@@ -64,7 +64,10 @@ export function PreviewReview({
   }
 
   const blockingConflict = preview.targets.some((target) => {
-    const selection = targets.find((item) => item.platform === target.platform);
+    const selection = targets.find(
+      (item) =>
+        item.platform === target.platform && item.scope === target.scope,
+    );
     return target.conflictDetected && selection?.conflictAction === "fail";
   });
 
@@ -148,7 +151,7 @@ export function PreviewReview({
         )
         : null}
 
-      <Tabs.Root defaultValue={firstTarget.platform}>
+      <Tabs.Root defaultValue={`${firstTarget.platform}:${firstTarget.scope}`}>
         {/* Styled to match the SegmentedControl primitive in the top bar. */}
         <Tabs.List
           className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--surface-muted)] p-1"
@@ -157,18 +160,18 @@ export function PreviewReview({
           {preview.targets.map((target) => (
             <Tabs.Trigger
               className="inline-flex h-7 items-center rounded-md px-3 text-sm font-medium text-[var(--text-muted)] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--focus)] data-[state=active]:bg-[var(--surface)] data-[state=active]:text-[var(--text)] data-[state=active]:shadow-[var(--shadow-card)]"
-              key={target.platform}
-              value={target.platform}
+              key={`${target.platform}:${target.scope}`}
+              value={`${target.platform}:${target.scope}`}
             >
-              {platformLabel(target.platform)}
+              {targetTabLabel(target)}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
         {preview.targets.map((target) => (
           <Tabs.Content
             className="mt-4 outline-none"
-            key={target.platform}
-            value={target.platform}
+            key={`${target.platform}:${target.scope}`}
+            value={`${target.platform}:${target.scope}`}
           >
             <div className="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] gap-4">
               <div className="self-start rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-card)]">
@@ -255,6 +258,13 @@ export function PreviewReview({
       </footer>
     </section>
   );
+}
+
+/** Tab labels only mention the scope when it is not the personal default. */
+function targetTabLabel(target: PreviewTarget): string {
+  return target.scope === "project"
+    ? `${platformLabel(target.platform)}（项目）`
+    : platformLabel(target.platform);
 }
 
 function Definition({ label, value }: { label: string; value: string }) {

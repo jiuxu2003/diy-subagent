@@ -6,7 +6,7 @@ mod validation;
 mod write_plan;
 
 pub use delete_plan::{DeleteAgentPreview, DeleteAgentResult, DeletePlanToken};
-pub use directory::{DirectoryAvailability, DirectorySource, PlatformDirectory};
+pub use directory::{DirectoryAvailability, DirectoryScope, DirectorySource, PlatformDirectory};
 pub use inventory::{
     DiscoveredAgent, InventoryGroup, OwnershipStatus, ParseStatus, SourceId, SourceRevision,
 };

@@ -130,7 +130,14 @@ export type SavePersonalTemplateRequest = z.infer<
 	typeof savePersonalTemplateRequestSchema
 >;
 
-export const directorySourceSchema = z.enum(["userOverride", "default"]);
+export const directoryScopeSchema = z.enum(["personal", "project"]);
+export type DirectoryScope = z.infer<typeof directoryScopeSchema>;
+
+export const directorySourceSchema = z.enum([
+	"userOverride",
+	"default",
+	"project",
+]);
 export const directoryAvailabilitySchema = z.enum([
 	"ready",
 	"missing",
@@ -139,6 +146,7 @@ export const directoryAvailabilitySchema = z.enum([
 ]);
 export const platformDirectorySchema = z.object({
 	platform: agentPlatformSchema,
+	scope: directoryScopeSchema,
 	absolutePath: z.string(),
 	source: directorySourceSchema,
 	availability: directoryAvailabilitySchema,
@@ -147,6 +155,12 @@ export const platformDirectorySchema = z.object({
 	canWrite: z.boolean(),
 });
 export type PlatformDirectory = z.infer<typeof platformDirectorySchema>;
+
+export const projectContextSchema = z.object({
+	currentProjectRoot: z.string().nullable(),
+	recentProjectRoots: z.array(z.string()),
+});
+export type ProjectContext = z.infer<typeof projectContextSchema>;
 
 export const validationIssueSchema = z.object({
 	code: z.string(),
@@ -177,12 +191,14 @@ export type ConflictAction = z.infer<typeof conflictActionSchema>;
 
 export const targetSelectionSchema = z.object({
 	platform: agentPlatformSchema,
+	scope: directoryScopeSchema,
 	conflictAction: conflictActionSchema,
 });
 export type TargetSelection = z.infer<typeof targetSelectionSchema>;
 
 export const previewTargetSchema = z.object({
 	platform: agentPlatformSchema,
+	scope: directoryScopeSchema,
 	targetPath: z.string(),
 	nativeFormat: z.enum(["markdownYaml", "toml"]),
 	nativeContent: z.string(),
@@ -207,6 +223,7 @@ export type PreviewBatch = z.infer<typeof previewBatchSchema>;
 export const discoveredAgentSchema = z.object({
 	sourceId: z.string(),
 	platform: agentPlatformSchema,
+	scope: directoryScopeSchema,
 	logicalName: z.string(),
 	description: z.string().nullable(),
 	revision: z.string(),

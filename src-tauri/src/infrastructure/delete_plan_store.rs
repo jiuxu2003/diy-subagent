@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{
-        agents::{AgentPlatform, DeletePlanToken, SourceId, SourceRevision},
+        agents::{AgentPlatform, DeletePlanToken, DirectoryScope, SourceId, SourceRevision},
         ports::Clock,
     },
     error::{AppError, AppErrorKind, RecoveryAction},
@@ -17,6 +17,7 @@ const DELETE_PLAN_TTL_MS: i64 = 10 * 60 * 1_000;
 pub struct StoredDeletePlan {
     pub source_id: SourceId,
     pub platform: AgentPlatform,
+    pub scope: DirectoryScope,
     pub root: PathBuf,
     pub target: PathBuf,
     pub expected_revision: SourceRevision,
@@ -95,6 +96,7 @@ mod tests {
         StoredDeletePlan {
             source_id: SourceId("source-id".to_owned()),
             platform: AgentPlatform::Codex,
+            scope: DirectoryScope::Personal,
             root: PathBuf::from("/tmp/codex-agents"),
             target: PathBuf::from("/tmp/codex-agents/example.toml"),
             expected_revision: SourceRevision("revision".to_owned()),

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use super::{AgentPlatform, CapabilityIssue, NativeFormat, SourceRevision, ValidationIssue};
+use super::{
+    AgentPlatform, CapabilityIssue, DirectoryScope, NativeFormat, SourceRevision, ValidationIssue,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +15,9 @@ pub enum ConflictAction {
 #[serde(rename_all = "camelCase")]
 pub struct TargetSelection {
     pub platform: AgentPlatform,
+    /// Defaults to `Personal` so pre-scope callers keep their behavior.
+    #[serde(default)]
+    pub scope: DirectoryScope,
     pub conflict_action: ConflictAction,
 }
 
@@ -24,6 +29,7 @@ pub struct WritePlanToken(pub String);
 #[serde(rename_all = "camelCase")]
 pub struct PreviewTarget {
     pub platform: AgentPlatform,
+    pub scope: DirectoryScope,
     pub target_path: String,
     pub native_format: NativeFormat,
     pub native_content: String,

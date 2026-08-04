@@ -78,7 +78,7 @@ describe("createDraftFromTemplate", () => {
 
     expect(state.status).toBe("editing");
     expect(state.targets).toEqual([
-      { platform: "codex", conflictAction: "fail" },
+      { platform: "codex", scope: "personal", conflictAction: "fail" },
     ]);
   });
 });

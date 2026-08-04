@@ -24,7 +24,7 @@ use crate::{
         database::{BackupRecord, Database},
         filesystem::{
             content_revision, ensure_safe_root, hash_bytes, hash_path,
-            resolve_existing_regular_file, safe_path_label, sync_parent_directory, write_atomic,
+            resolve_existing_regular_file, sync_parent_directory, write_atomic,
         },
         paths::PlatformPathResolver,
         write_plan_store::{StoredTargetPlan, StoredWritePlan},
@@ -183,10 +183,7 @@ impl BatchTransactionCoordinator {
                 Ok(BatchCommitTargetResult {
                     platform: applied_target.plan.platform,
                     status: CommitTargetStatus::Committed,
-                    target_path: safe_path_label(
-                        &applied_target.plan.target,
-                        self.paths.home_dir(),
-                    ),
+                    target_path: self.paths.path_label(&applied_target.plan.target),
                     committed_revision: Some(content_revision(&applied_target.plan.rendered_bytes)),
                     backup_id: applied_target.backup_id,
                     recovery_path: None,
@@ -206,7 +203,7 @@ impl BatchTransactionCoordinator {
         plan: crate::infrastructure::delete_plan_store::StoredDeletePlan,
     ) -> Result<DeleteAgentResult, AppError> {
         let operation_id = Uuid::new_v4().to_string();
-        let path_label = safe_path_label(&plan.target, self.paths.home_dir());
+        let path_label = self.paths.path_label(&plan.target);
 
         self.delete_preflight(&plan)?;
         self.fault_injector
@@ -279,7 +276,7 @@ impl BatchTransactionCoordinator {
         &self,
         plan: &crate::infrastructure::delete_plan_store::StoredDeletePlan,
     ) -> Result<PathBuf, AppError> {
-        let current_root = self.paths.root_path(plan.platform)?;
+        let current_root = self.paths.root_path_scoped(plan.platform, plan.scope)?;
         if current_root != plan.root {
             return Err(AppError::new(
                 AppErrorKind::PreviewInvalid,
@@ -303,7 +300,7 @@ impl BatchTransactionCoordinator {
     fn preflight(&self, targets: &[StoredTargetPlan]) -> Result<(), AppError> {
         let mut unique_targets = HashSet::new();
         for target in targets {
-            let current_root = self.paths.root_path(target.platform)?;
+            let current_root = self.paths.root_path_scoped(target.platform, target.scope)?;
             if current_root != target.root {
                 return Err(AppError::new(
                     AppErrorKind::PreviewInvalid,
@@ -815,7 +812,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::{
-            agents::{AgentPlatform, SourceId, SourceRevision},
+            agents::{AgentPlatform, DirectoryScope, SourceId, SourceRevision},
             templates::TemplatePackage,
         },
         error::RecoveryAction,
@@ -924,6 +921,7 @@ mod tests {
         AppliedTarget {
             plan: StoredTargetPlan {
                 platform: AgentPlatform::Claude,
+                scope: DirectoryScope::Personal,
                 root,
                 target,
                 rendered_bytes: Vec::new(),
@@ -958,6 +956,7 @@ mod tests {
             .expect("platform root resolves");
         StoredTargetPlan {
             platform,
+            scope: DirectoryScope::Personal,
             target: root.join(rendered.file_name),
             root,
             rendered_bytes: rendered.bytes,
@@ -983,6 +982,7 @@ mod tests {
             StoredDeletePlan {
                 source_id: SourceId("source-id".to_owned()),
                 platform,
+                scope: DirectoryScope::Personal,
                 root,
                 target: target.clone(),
                 expected_revision: content_revision(&bytes),
@@ -1167,6 +1167,7 @@ apiKey = "{secret_shaped_value}""#
         std::fs::write(&target, b"changed content").expect("target file writes");
         let plan = StoredTargetPlan {
             platform: AgentPlatform::Claude,
+            scope: DirectoryScope::Personal,
             root,
             target: target.clone(),
             rendered_bytes: b"proposed content".to_vec(),
@@ -1200,6 +1201,7 @@ apiKey = "{secret_shaped_value}""#
         std::fs::write(&target, original).expect("target file writes");
         let plan = StoredTargetPlan {
             platform: AgentPlatform::Claude,
+            scope: DirectoryScope::Personal,
             root,
             target: target.clone(),
             rendered_bytes: b"proposed content".to_vec(),
@@ -1231,6 +1233,7 @@ apiKey = "{secret_shaped_value}""#
         let applied = AppliedTarget {
             plan: StoredTargetPlan {
                 platform: AgentPlatform::Claude,
+                scope: DirectoryScope::Personal,
                 root,
                 target: target.clone(),
                 rendered_bytes: b"new content".to_vec(),

@@ -1,5 +1,6 @@
 {
   "platform": "claude",
+  "scope": "personal",
   "absolutePath": "/Users/example/.claude/agents",
   "source": "default",
   "availability": "missing",

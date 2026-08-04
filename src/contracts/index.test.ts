@@ -4,12 +4,15 @@ import deleteAgentContractFixture from "../../tests/fixtures/delete-agent-contra
 import importAgentResultFixture from "../../tests/fixtures/import-agent-result-claude.json?raw";
 import platformDirectoryFixture from "../../tests/fixtures/platform-directory-claude.json?raw";
 import previewBatchFixture from "../../tests/fixtures/preview-batch-codex.json?raw";
+import projectContextFixture from "../../tests/fixtures/project-context.json?raw";
 import {
   codexModelListSchema,
   deleteAgentContractFixtureSchema,
   importAgentResultSchema,
   platformDirectorySchema,
   previewBatchSchema,
+  projectContextSchema,
+  targetSelectionSchema,
 } from "./index";
 
 const importedFixtures = [
@@ -158,5 +161,62 @@ describe("platformDirectorySchema", () => {
 
     expect(parsed.availability).toBe("missing");
     expect(parsed.platformDetected).toBe(true);
+    expect(parsed.scope).toBe("personal");
+  });
+
+  it("accepts a Codex project-scope directory", () => {
+    const parsed = platformDirectorySchema.parse({
+      platform: "codex",
+      scope: "project",
+      absolutePath: "/Users/example/workspace/demo-project/.codex/agents",
+      source: "project",
+      availability: "missing",
+      platformDetected: false,
+      canRead: false,
+      canWrite: false,
+    });
+
+    expect(parsed.scope).toBe("project");
+    expect(parsed.source).toBe("project");
+  });
+});
+
+describe("projectContextSchema", () => {
+  it("accepts the shared Rust project context fixture", () => {
+    const fixture: unknown = JSON.parse(projectContextFixture);
+
+    const parsed = projectContextSchema.parse(fixture);
+
+    expect(parsed.currentProjectRoot).toBe(
+      "/Users/example/workspace/demo-project",
+    );
+    expect(parsed.recentProjectRoots).toHaveLength(2);
+  });
+
+  it("accepts an empty project context", () => {
+    const parsed = projectContextSchema.parse({
+      currentProjectRoot: null,
+      recentProjectRoots: [],
+    });
+
+    expect(parsed.currentProjectRoot).toBeNull();
+  });
+});
+
+describe("targetSelectionSchema", () => {
+  it("requires an explicit scope on install targets", () => {
+    expect(
+      targetSelectionSchema.safeParse({
+        platform: "codex",
+        scope: "project",
+        conflictAction: "fail",
+      }).success,
+    ).toBe(true);
+    expect(
+      targetSelectionSchema.safeParse({
+        platform: "codex",
+        conflictAction: "fail",
+      }).success,
+    ).toBe(false);
   });
 });

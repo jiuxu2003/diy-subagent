@@ -12,8 +12,9 @@ use crate::{
         DeleteAgentPreviewDto, DeleteAgentResultDto, ImportAgentRequestDto, ImportAgentResultDto,
         InventoryScanDto, IpcErrorDto, ListCodexModelsRequestDto, NativeAgentContentDto,
         PlatformRequestDto, PreviewAgentDeleteRequestDto, PreviewAgentInstallRequestDto,
-        RecoveryRequestDto, SavePersonalTemplateRequestDto, ScanInstalledAgentsRequestDto,
-        SourceRequestDto, TemplateRequestDto,
+        ProjectContextDto, RecoveryRequestDto, SavePersonalTemplateRequestDto,
+        ScanInstalledAgentsRequestDto, SetProjectRootRequestDto, SourceRequestDto,
+        TemplateRequestDto,
     },
     error::{AppError, AppErrorKind},
     infrastructure::macos::reveal_path,
@@ -79,6 +80,82 @@ pub async fn reset_platform_directory(
     .await?;
     watcher.refresh_roots();
     Ok(directory)
+}
+
+#[tauri::command]
+pub async fn get_project_context(
+    state: State<'_, AppState>,
+) -> Result<ProjectContextDto, IpcErrorDto> {
+    let service = state.settings.clone();
+    run_blocking("get_project_context", move || {
+        service.get_project_context().map(ProjectContextDto::from)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn choose_project_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ProjectContextDto, IpcErrorDto> {
+    let operation_id = operation_id("choose_project_root");
+    let selected = app
+        .dialog()
+        .file()
+        .set_title("选择项目根目录")
+        .blocking_pick_folder()
+        .ok_or_else(|| {
+            IpcErrorDto::from_error(
+                AppError::new(AppErrorKind::DialogCancelled, "未选择目录。"),
+                operation_id.clone(),
+            )
+        })?;
+    let path = selected.into_path().map_err(|source| {
+        IpcErrorDto::from_error(
+            AppError::new(AppErrorKind::Validation, "所选目录不是本地文件路径。")
+                .with_source(source),
+            operation_id.clone(),
+        )
+    })?;
+    let service = state.settings.clone();
+    let watcher = state.inventory_watcher.clone();
+    let context = run_blocking_with_id(operation_id, move || {
+        service.set_project_root(&path).map(ProjectContextDto::from)
+    })
+    .await?;
+    watcher.refresh_roots();
+    Ok(context)
+}
+
+#[tauri::command]
+pub async fn set_project_root(
+    request: SetProjectRootRequestDto,
+    state: State<'_, AppState>,
+) -> Result<ProjectContextDto, IpcErrorDto> {
+    let service = state.settings.clone();
+    let watcher = state.inventory_watcher.clone();
+    let context = run_blocking("set_project_root", move || {
+        service
+            .set_project_root(std::path::Path::new(&request.path))
+            .map(ProjectContextDto::from)
+    })
+    .await?;
+    watcher.refresh_roots();
+    Ok(context)
+}
+
+#[tauri::command]
+pub async fn clear_project_root(
+    state: State<'_, AppState>,
+) -> Result<ProjectContextDto, IpcErrorDto> {
+    let service = state.settings.clone();
+    let watcher = state.inventory_watcher.clone();
+    let context = run_blocking("clear_project_root", move || {
+        service.clear_project_root().map(ProjectContextDto::from)
+    })
+    .await?;
+    watcher.refresh_roots();
+    Ok(context)
 }
 
 #[tauri::command]

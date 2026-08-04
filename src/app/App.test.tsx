@@ -39,6 +39,7 @@ function directory(
 ): PlatformDirectory {
   return {
     platform,
+    scope: "personal",
     absolutePath: `/Users/tester/.${platform}/agents`,
     source: "default",
     availability: platformDetected ? "ready" : "missing",
