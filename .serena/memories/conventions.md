@@ -1,7 +1,6 @@
 # Conventions
 
 - Read before editing; keep changes minimal, reviewable, and grounded in actual repository usage or explicitly confirmed bootstrap decisions.
-- Trellis backend/frontend guideline files are written in English even though user interaction is in Simplified Chinese.
 - Native Claude/Codex/Cursor files are authoritative; previews, conflict detection, backups, atomic writes, and post-write verification are mandatory.
 - Keep one canonical agent domain model and isolate native Markdown/TOML/JSON behavior behind platform adapters.
 - Cross-platform conversion must report unsupported, lossy, and platform-native-only semantics; never silently discard fields or permissions.
