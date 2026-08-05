@@ -18,8 +18,9 @@ interface SettingsPageProps {
 
 /**
  * Settings sub-page in the CC-Switch add-page shape: a back-arrow header
- * above card-style rows for the platform directories. The current project
- * is switched from the title-bar project switcher, not from here.
+ * above card-style rows for the user-level (global) platform directories.
+ * Project-scope directories derive from the current project and are managed
+ * through the title-bar project switcher, so they are not listed here.
  */
 export function SettingsPage({ onBack }: SettingsPageProps) {
   const directories = usePlatformDirectories();
@@ -83,7 +84,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
           : null}
 
         <p className="text-sm text-[var(--text-muted)]">
-          subagent 安装到以下目录，个人目录可为每个平台自定义。
+          subagent 安装到以下 global 目录，可为每个平台自定义。
         </p>
 
         {directories.isPending
@@ -100,76 +101,70 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
         {directories.data
           ? (
             <ul className="space-y-5">
-              {directories.data.map((directory) => (
-                <li
-                  className="flex items-center gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4 shadow-[var(--shadow-card)] transition-shadow hover:shadow-[var(--shadow-card-hover)]"
-                  key={`${directory.platform}:${directory.scope}`}
-                >
-                  {/* Decorative directory tile; the platform name next to it
-                      is the real label. */}
-                  <span
-                    aria-hidden="true"
-                    className="flex size-12 shrink-0 items-center justify-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]"
+              {directories.data
+                .filter((directory) => directory.scope === "personal")
+                .map((directory) => (
+                  <li
+                    className="flex items-center gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4 shadow-[var(--shadow-card)] transition-shadow hover:shadow-[var(--shadow-card-hover)]"
+                    key={directory.platform}
                   >
-                    <Folder className="size-5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                      <h2 className="text-lg font-semibold">
-                        {platformLabel(directory.platform)}
-                      </h2>
-                      <Pill tone="neutral">
-                        {directory.scope === "project" ? "项目" : "个人"}
-                      </Pill>
-                      <Pill
-                        tone={directory.availability === "ready"
-                          ? "success"
-                          : directory.availability === "missing"
-                          ? "warning"
-                          : "danger"}
-                      >
-                        {availabilityLabel(directory)}
-                      </Pill>
-                      {directory.source === "userOverride"
-                        ? <Pill tone="neutral">自定义</Pill>
-                        : null}
-                    </div>
-                    <p className="mt-1 break-all font-mono text-xs text-[var(--text-muted)]">
-                      {directory.absolutePath}
-                    </p>
-                    <p className="mt-1 text-xs text-[var(--text-subtle)]">
-                      可读：{directory.canRead ? "是" : "否"}{" "}
-                      · 可写：{directory.canWrite ? "是" : "未确认"}
-                    </p>
-                  </div>
-                  {/* Project directories derive from the current project and
-                      cannot be pointed elsewhere. */}
-                  {directory.scope === "personal"
-                    ? (
-                      <div className="flex shrink-0 gap-2">
-                        <Button
-                          disabled={choose.isPending}
-                          onClick={() =>
-                            void chooseDirectory(directory.platform)}
-                          size="sm"
-                          variant="secondary"
+                    {/* Decorative directory tile; the platform name next to it
+                      is the real label. */}
+                    <span
+                      aria-hidden="true"
+                      className="flex size-12 shrink-0 items-center justify-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]"
+                    >
+                      <Folder className="size-5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <h2 className="text-lg font-semibold">
+                          {platformLabel(directory.platform)}
+                        </h2>
+                        <Pill tone="neutral">global</Pill>
+                        <Pill
+                          tone={directory.availability === "ready"
+                            ? "success"
+                            : directory.availability === "missing"
+                            ? "warning"
+                            : "danger"}
                         >
-                          选择目录
-                        </Button>
-                        <Button
-                          disabled={directory.source === "default" ||
-                            reset.isPending}
-                          onClick={() => void resetDirectory(directory.platform)}
-                          size="sm"
-                          variant="ghost"
-                        >
-                          恢复默认
-                        </Button>
+                          {availabilityLabel(directory)}
+                        </Pill>
+                        {directory.source === "userOverride"
+                          ? <Pill tone="neutral">自定义</Pill>
+                          : null}
                       </div>
-                    )
-                    : null}
-                </li>
-              ))}
+                      <p className="mt-1 break-all font-mono text-xs text-[var(--text-muted)]">
+                        {directory.absolutePath}
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--text-subtle)]">
+                        可读：{directory.canRead ? "是" : "否"}{" "}
+                        · 可写：{directory.canWrite ? "是" : "未确认"}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 gap-2">
+                      <Button
+                        disabled={choose.isPending}
+                        onClick={() =>
+                          void chooseDirectory(directory.platform)}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        选择目录
+                      </Button>
+                      <Button
+                        disabled={directory.source === "default" ||
+                          reset.isPending}
+                        onClick={() => void resetDirectory(directory.platform)}
+                        size="sm"
+                        variant="ghost"
+                      >
+                        恢复默认
+                      </Button>
+                    </div>
+                  </li>
+                ))}
             </ul>
           )
           : null}
@@ -189,9 +184,7 @@ function availabilityLabel(directory: PlatformDirectory): string {
     case "missing":
       // Distinguish "platform installed but agents dir not created yet"
       // from "platform itself not detected" to avoid looking like a bug.
-      // Missing project directories are always the former: they are
-      // created on install.
-      return directory.scope === "project" || directory.platformDetected
+      return directory.platformDetected
         ? "agents 目录未创建（安装时自动创建）"
         : "未检测到该平台";
     case "permissionDenied":

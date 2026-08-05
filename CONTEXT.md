@@ -14,7 +14,7 @@ _Avoid_: 目录类型、安装位置类型
 
 **个人作用域（Personal Scope）**：
 平台的用户级 agents 目录（默认 `~/.<platform>/agents`），可被用户覆盖为
-其他路径。
+其他路径。界面上的作用域标签显示为「global」，以免「个人」被误读。
 _Avoid_: 全局目录、默认目录
 
 **项目作用域（Project Scope）**：

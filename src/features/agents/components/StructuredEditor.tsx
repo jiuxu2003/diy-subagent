@@ -507,7 +507,7 @@ function CodexScopeSelect({
 }) {
   const context = useProjectContext();
   const hasProject = Boolean(context.data?.currentProjectRoot);
-  const options = [{ value: "personal", label: "安装到个人目录" }];
+  const options = [{ value: "personal", label: "安装到 global 目录" }];
   if (hasProject || value === "project") {
     options.push({ value: "project", label: "安装到当前项目" });
   }
