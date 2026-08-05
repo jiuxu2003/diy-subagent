@@ -1,4 +1,4 @@
-import { ArrowLeft, Folder, FolderGit2 } from "lucide-react";
+import { ArrowLeft, Folder } from "lucide-react";
 import { useState } from "react";
 
 import type { AgentPlatform, PlatformDirectory } from "../../../contracts";
@@ -11,12 +11,6 @@ import {
   usePlatformDirectories,
   useResetPlatformDirectory,
 } from "../hooks/usePlatformDirectories";
-import {
-  useChooseProjectRoot,
-  useClearProjectRoot,
-  useProjectContext,
-  useSetProjectRoot,
-} from "../hooks/useProjectContext";
 
 interface SettingsPageProps {
   onBack: () => void;
@@ -24,7 +18,8 @@ interface SettingsPageProps {
 
 /**
  * Settings sub-page in the CC-Switch add-page shape: a back-arrow header
- * above card-style rows for the current project and platform directories.
+ * above card-style rows for the platform directories. The current project
+ * is switched from the title-bar project switcher, not from here.
  */
 export function SettingsPage({ onBack }: SettingsPageProps) {
   const directories = usePlatformDirectories();
@@ -86,8 +81,6 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
             </div>
           )
           : null}
-
-        <CurrentProjectCard onError={setError} />
 
         <p className="text-sm text-[var(--text-muted)]">
           subagent 安装到以下目录，个人目录可为每个平台自定义。
@@ -187,127 +180,6 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
       </div>
     </section>
   );
-}
-
-function CurrentProjectCard({
-  onError,
-}: {
-  onError: (message: string | null) => void;
-}) {
-  const context = useProjectContext();
-  const chooseProject = useChooseProjectRoot();
-  const setProject = useSetProjectRoot();
-  const clearProject = useClearProjectRoot();
-  const busy = chooseProject.isPending || setProject.isPending ||
-    clearProject.isPending;
-
-  const pickProject = async () => {
-    onError(null);
-    try {
-      await chooseProject.mutateAsync();
-    } catch (caught: unknown) {
-      const message = errorMessage(caught);
-      if (!message.includes("未选择目录")) {
-        onError(message);
-      }
-    }
-  };
-  const switchProject = async (path: string) => {
-    onError(null);
-    try {
-      await setProject.mutateAsync(path);
-    } catch (caught: unknown) {
-      onError(errorMessage(caught));
-    }
-  };
-  const removeProject = async () => {
-    onError(null);
-    try {
-      await clearProject.mutateAsync();
-    } catch (caught: unknown) {
-      onError(errorMessage(caught));
-    }
-  };
-
-  const current = context.data?.currentProjectRoot ?? null;
-  const recents = (context.data?.recentProjectRoots ?? []).filter(
-    (path) => path !== current,
-  );
-
-  return (
-    <section
-      aria-label="当前项目"
-      className="flex items-start gap-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-5 py-4 shadow-[var(--shadow-card)] transition-shadow hover:shadow-[var(--shadow-card-hover)]"
-    >
-      <span
-        aria-hidden="true"
-        className="flex size-12 shrink-0 items-center justify-center rounded-[14px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]"
-      >
-        <FolderGit2 className="size-5" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-          <h2 className="text-lg font-semibold">当前项目</h2>
-          {current === null
-            ? <Pill tone="warning">未选择</Pill>
-            : <Pill tone="success">已选择</Pill>}
-        </div>
-        {current !== null
-          ? (
-            <p className="mt-1 break-all font-mono text-xs text-[var(--text-muted)]">
-              {current}
-            </p>
-          )
-          : null}
-        <p className="mt-1 text-xs text-[var(--text-subtle)]">
-          选择项目后可把 subagent 安装到项目内，随代码仓库共享。
-        </p>
-        {recents.length > 0
-          ? (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-[var(--text-muted)]">最近：</span>
-              {recents.map((path) => (
-                <button
-                  className="max-w-64 truncate rounded-full border border-[var(--border)] px-2.5 py-0.5 font-mono text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--text)] disabled:opacity-50"
-                  disabled={busy}
-                  key={path}
-                  onClick={() => void switchProject(path)}
-                  title={path}
-                  type="button"
-                >
-                  {projectDisplayName(path)}
-                </button>
-              ))}
-            </div>
-          )
-          : null}
-      </div>
-      <div className="flex shrink-0 gap-2">
-        <Button
-          disabled={busy}
-          onClick={() => void pickProject()}
-          size="sm"
-          variant="secondary"
-        >
-          {current === null ? "选择项目" : "更换项目"}
-        </Button>
-        <Button
-          disabled={current === null || busy}
-          onClick={() => void removeProject()}
-          size="sm"
-          variant="ghost"
-        >
-          清除
-        </Button>
-      </div>
-    </section>
-  );
-}
-
-/** Recent-project pills show the directory name; the full path stays in the tooltip. */
-function projectDisplayName(path: string): string {
-  const segments = path.split("/").filter(Boolean);
-  return segments[segments.length - 1] ?? path;
 }
 
 function availabilityLabel(directory: PlatformDirectory): string {
