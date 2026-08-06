@@ -18,6 +18,7 @@ import { SettingsPage } from "../features/settings/components/SettingsPage";
 import { cn } from "../lib/formatting/cn";
 import { platformLabel } from "../lib/formatting/platform";
 import { queryKeys } from "../lib/query/queryKeys";
+import { ProjectSwitcher } from "./ProjectSwitcher";
 import { useTheme } from "./providers/themeContext";
 
 type AppView =
@@ -126,8 +127,10 @@ export function App() {
           therefore lives only on leaf surfaces with no interactive children:
           the fixed top strip, the traffic-light spacer row, the brand row,
           and the flexible spacer between the brand and the controls. The
-          control cluster keeps a raised z-index as a safety net so the fixed
-          strip can never swallow clicks if the layout ever shifts back up. */}
+          project switcher and the control cluster sit between those leaves
+          as untagged islands and keep a raised z-index as a safety net so
+          the fixed strip can never swallow clicks if the layout ever shifts
+          back up. */}
       <header className="shrink-0">
         {/* Traffic-light clearance row: the brand sits below the macOS
             window controls instead of beside them. Pure drag leaf. */}
@@ -143,6 +146,11 @@ export function App() {
             <BrandMark className="pointer-events-none size-7" />
             DIY Subagent
           </p>
+
+          {/* Home-only like the other navigation controls, and doubly so:
+              switching projects mid-wizard would invalidate an in-flight
+              install preview. */}
+          {isHome ? <ProjectSwitcher onToast={showToast} /> : null}
 
           {/* Empty flexible area doubles as the top bar's draggable body. */}
           <div className="h-full min-w-0 flex-1" data-tauri-drag-region />

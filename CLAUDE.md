@@ -35,7 +35,7 @@ Playwright exercises the web frontend **without** the Rust backend, so e2e only 
 
 Two layers over a typed IPC boundary.
 
-**Ownership rule (from `.trellis/spec`):** the React frontend never parses, renders, discovers, or writes native agent files. All filesystem access, platform-format parsing/rendering, validation, backups, atomic writes, and SQLite persistence live in Rust.
+**Ownership rule:** the React frontend never parses, renders, discovers, or writes native agent files. All filesystem access, platform-format parsing/rendering, validation, backups, atomic writes, and SQLite persistence live in Rust.
 
 ### IPC contract (the load-bearing piece)
 
@@ -65,7 +65,6 @@ Feature-first: `features/agents` (workflow: structured editor → preview/review
 
 ## Conventions
 
-- This is a Trellis-managed project: workflow in `.trellis/workflow.md`, layer specs in `.trellis/spec/{backend,frontend,guides}/`. Read the relevant spec index before changing code in that layer. Session hooks in `.claude/settings.json` inject Trellis workflow state automatically.
 - Code comments and documentation are written in English; user-facing UI and error strings are Simplified Chinese; commit messages use conventional-commit prefixes with Chinese subjects (see git log).
 - `docs/` holds human research notes and `prompts/` holds developer↔LLM prompt logs — do not write into either directory without asking first.
 
